@@ -45,6 +45,7 @@ env.bak/
 venv.bak/
 Auth-Service/latest_otp.txt
 Auth-Service/__pycache__/
+.pytest_cache/
 
 ### Operating System & Logs ###
 *.log

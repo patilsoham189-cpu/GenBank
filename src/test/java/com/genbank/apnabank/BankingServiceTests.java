@@ -13,11 +13,14 @@ import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
 import org.springframework.security.crypto.password.PasswordEncoder;
+import org.springframework.web.client.RestClientException;
 import org.springframework.web.client.RestTemplate;
 
 import java.math.BigDecimal;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -432,5 +435,179 @@ class BankingServiceTests {
         boolean result = bankingService.verifyOtp("user@example.com", "123456");
 
         assertTrue(result);
+    }
+
+    @Test
+    @DisplayName("verifyOtp should return false when microservice throws exception")
+    void verifyOtp_Failure_ShouldReturnFalse() {
+        when(restTemplate.postForObject(anyString(), any(), eq(Map.class)))
+                .thenThrow(new RestClientException("Invalid OTP"));
+
+        assertFalse(bankingService.verifyOtp("user@example.com", "000000"));
+    }
+
+    @Test
+    @DisplayName("sendOtpDetailed should throw IllegalStateException when microservice is unreachable")
+    void sendOtpDetailed_MicroserviceOffline_ShouldThrowIllegalState() {
+        when(userRepository.existsByEmail("new@example.com")).thenReturn(false);
+        when(restTemplate.postForObject(anyString(), any(), eq(Map.class)))
+                .thenThrow(new RestClientException("Connection refused"));
+
+        IllegalStateException ex = assertThrows(IllegalStateException.class,
+                () -> bankingService.sendOtpDetailed("new@example.com"));
+        assertTrue(ex.getMessage().contains("unreachable"));
+    }
+
+    @Test
+    @DisplayName("sendOtpDetailed should preserve emailSent flag from microservice response")
+    void sendOtpDetailed_EmailSentTrue_ShouldReturnMetadata() {
+        when(userRepository.existsByEmail("new@example.com")).thenReturn(false);
+        Map<String, Object> mockResponse = new HashMap<>();
+        mockResponse.put("otp", "112233");
+        mockResponse.put("email_sent", true);
+        mockResponse.put("message", "Email dispatched");
+        when(restTemplate.postForObject(anyString(), any(), eq(Map.class))).thenReturn(mockResponse);
+
+        Map<String, Object> result = bankingService.sendOtpDetailed("new@example.com");
+        assertEquals(Boolean.TRUE, result.get("emailSent"));
+        assertEquals("112233", result.get("otp"));
+        assertEquals("Email dispatched", result.get("message"));
+    }
+
+    // ---- Additional Login, Search & Transfer Edge Cases ----
+
+    @Test
+    @DisplayName("loginUser should reject null inputs and trim email whitespace")
+    void loginUser_NullAndWhitespaceHandling() {
+        assertTrue(bankingService.loginUser(null, "pass").isEmpty());
+        assertTrue(bankingService.loginUser("user@test.com", null).isEmpty());
+
+        User user = new User();
+        user.setEmail("user@test.com");
+        user.setPassword(passwordEncoder.encode("secret"));
+        when(userRepository.findByEmail("user@test.com")).thenReturn(Optional.of(user));
+
+        assertTrue(bankingService.loginUser("  user@test.com  ", "  secret  ").isPresent());
+    }
+
+    @Test
+    @DisplayName("loginAdmin should reject username-only login and accept email only")
+    void loginAdmin_EmailOnly_ShouldRejectUsername() {
+        when(adminRepository.findByEmailIgnoreCase("admin")).thenReturn(Optional.empty());
+
+        assertTrue(bankingService.loginAdmin("admin", "Admin@123").isEmpty());
+        assertTrue(bankingService.loginAdmin(null, "Admin@123").isEmpty());
+        assertTrue(bankingService.loginAdmin("admin@genbank.com", null).isEmpty());
+        verify(adminRepository, never()).findByUsernameIgnoreCase(anyString());
+    }
+
+    @Test
+    @DisplayName("transferMoney should reject null, zero, negative, or below-minimum amounts")
+    void transferMoney_InvalidAmounts_ShouldFail() {
+        assertTrue(bankingService.transferMoney(1L, "GB1", "GBIN0GENBNK", null).contains("Minimum transfer"));
+        assertTrue(bankingService.transferMoney(1L, "GB1", "GBIN0GENBNK", BigDecimal.ZERO).contains("Minimum transfer"));
+        assertTrue(bankingService.transferMoney(1L, "GB1", "GBIN0GENBNK", new BigDecimal("-50")).contains("Minimum transfer"));
+        assertTrue(bankingService.transferMoney(1L, "GB1", "GBIN0GENBNK", new BigDecimal("0.99")).contains("Minimum transfer"));
+        verifyNoInteractions(userRepository, transactionRepository);
+    }
+
+    @Test
+    @DisplayName("transferMoney should report mismatched IFSC when account number exists")
+    void transferMoney_WrongIfscForExistingAccount_ShouldFailWithSpecificMessage() {
+        User sender = new User();
+        sender.setId(1L);
+        sender.setBalance(new BigDecimal("5000.00"));
+        sender.setStatus(AccountStatus.ACTIVE);
+
+        User beneficiary = new User();
+        beneficiary.setId(2L);
+        beneficiary.setAccountNumber("GB9876543210");
+        beneficiary.setIfscCode("GBIN0GENBNK");
+
+        when(userRepository.findById(1L)).thenReturn(Optional.of(sender));
+        when(userRepository.findByAccountNumberAndIfscCode("GB9876543210", "WRONGIFSC")).thenReturn(Optional.empty());
+        when(userRepository.findByAccountNumber("GB9876543210")).thenReturn(Optional.of(beneficiary));
+
+        String result = bankingService.transferMoney(1L, "GB9876543210", "WRONGIFSC", new BigDecimal("100.00"));
+        assertTrue(result.contains("IFSC code provided does not match"));
+        verify(transactionRepository, never()).save(any());
+    }
+
+    @Test
+    @DisplayName("transferMoney should reject BLOCKED sender or beneficiary")
+    void transferMoney_BlockedAccounts_ShouldFail() {
+        User sender = new User();
+        sender.setId(1L);
+        sender.setBalance(new BigDecimal("5000.00"));
+        sender.setStatus(AccountStatus.BLOCKED);
+
+        when(userRepository.findById(1L)).thenReturn(Optional.of(sender));
+        String senderBlocked = bankingService.transferMoney(1L, "GB9876543210", "GBIN0GENBNK", new BigDecimal("100.00"));
+        assertTrue(senderBlocked.contains("BLOCKED"));
+
+        sender.setStatus(AccountStatus.ACTIVE);
+        User beneficiary = new User();
+        beneficiary.setId(2L);
+        beneficiary.setStatus(AccountStatus.BLOCKED);
+        when(userRepository.findByAccountNumberAndIfscCode("GB9876543210", "GBIN0GENBNK"))
+                .thenReturn(Optional.of(beneficiary));
+
+        String benBlocked = bankingService.transferMoney(1L, "GB9876543210", "GBIN0GENBNK", new BigDecimal("100.00"));
+        assertTrue(benBlocked.contains("BLOCKED"));
+    }
+
+    @Test
+    @DisplayName("transferMoney should allow transferring exact full balance leaving 0.00")
+    void transferMoney_ExactBalance_ShouldSucceed() {
+        User sender = new User();
+        sender.setId(1L);
+        sender.setFullName("Sender");
+        sender.setAccountNumber("GB1111111111");
+        sender.setBalance(new BigDecimal("1000.00"));
+        sender.setStatus(AccountStatus.ACTIVE);
+
+        User beneficiary = new User();
+        beneficiary.setId(2L);
+        beneficiary.setFullName("Receiver");
+        beneficiary.setAccountNumber("GB2222222222");
+        beneficiary.setIfscCode("GBIN0GENBNK");
+        beneficiary.setBalance(new BigDecimal("500.00"));
+        beneficiary.setStatus(AccountStatus.ACTIVE);
+
+        when(userRepository.findById(1L)).thenReturn(Optional.of(sender));
+        when(userRepository.findByAccountNumberAndIfscCode("GB2222222222", "GBIN0GENBNK"))
+                .thenReturn(Optional.of(beneficiary));
+
+        String result = bankingService.transferMoney(1L, "GB2222222222", "GBIN0GENBNK", new BigDecimal("1000.00"));
+        assertTrue(result.startsWith("SUCCESS"));
+        assertEquals(new BigDecimal("0.00"), sender.getBalance());
+        assertEquals(new BigDecimal("1500.00"), beneficiary.getBalance());
+    }
+
+    @Test
+    @DisplayName("searchUsers and getTotalDeposits should handle blank queries and aggregate balances safely")
+    void searchUsersAndTotalDeposits_ShouldWorkCorrectly() {
+        User u1 = new User();
+        u1.setBalance(new BigDecimal("1250.50"));
+        User u2 = new User();
+        u2.setBalance(null);
+        User u3 = new User();
+        u3.setBalance(new BigDecimal("749.50"));
+
+        when(userRepository.findAll()).thenReturn(List.of(u1, u2, u3));
+        assertEquals(new BigDecimal("2000.00"), bankingService.getTotalDeposits());
+        assertEquals(3, bankingService.searchUsers("   ").size());
+        assertEquals(3, bankingService.searchUsers(null).size());
+
+        when(userRepository.findByFullNameContainingIgnoreCaseOrAccountNumberContainingIgnoreCaseOrEmailContainingIgnoreCase(
+                "Soham", "Soham", "Soham")).thenReturn(List.of(u1));
+        assertEquals(1, bankingService.searchUsers("  Soham ").size());
+    }
+
+    @Test
+    @DisplayName("updateAccountStatus should throw when target user does not exist")
+    void updateAccountStatus_MissingUser_ShouldThrow() {
+        when(userRepository.findById(999L)).thenReturn(Optional.empty());
+        assertThrows(RuntimeException.class, () -> bankingService.updateAccountStatus(999L, AccountStatus.FROZEN));
     }
 }
