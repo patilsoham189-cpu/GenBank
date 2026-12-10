@@ -26,4 +26,4 @@ EXPOSE 8080
 ENV PORT=8080
 ENV AUTO_OPEN_BROWSER=false
 
-ENTRYPOINT ["java", "-Djava.security.egd=file:/dev/./urandom", "-jar", "app.jar"]
+ENTRYPOINT ["java", "-XX:MaxRAMPercentage=70.0", "-XX:+UseSerialGC", "-Djava.security.egd=file:/dev/./urandom", "-jar", "app.jar"]

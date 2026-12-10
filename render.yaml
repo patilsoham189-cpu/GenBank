@@ -1,0 +1,38 @@
+# Render Free-Tier Blueprint for GenBank (Spring Boot + FastAPI Auth-Service)
+# Pair with a free MySQL-compatible database from TiDB Cloud Starter (https://tidbcloud.com/)
+services:
+  - type: web
+    name: genbank-auth
+    runtime: docker
+    plan: free
+    dockerfilePath: ./Auth-Service/Dockerfile
+    dockerContext: ./Auth-Service
+    healthCheckPath: /health
+    envVars:
+      - key: BREVO_API_KEY
+        sync: false
+      - key: SMTP_FROM_NAME
+        value: GenBank Security
+      - key: SMTP_FROM_EMAIL
+        value: genbanksecurity@gmail.com
+
+  - type: web
+    name: genbank-portal
+    runtime: docker
+    plan: free
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    healthCheckPath: /
+    envVars:
+      - key: SPRING_DATASOURCE_URL
+        sync: false
+      - key: DB_USERNAME
+        sync: false
+      - key: DB_PASSWORD
+        sync: false
+      - key: OTP_SERVICE_URL
+        sync: false
+      - key: AUTO_OPEN_BROWSER
+        value: "false"
+      - key: DB_POOL_SIZE
+        value: "5"

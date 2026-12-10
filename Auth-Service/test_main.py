@@ -12,6 +12,7 @@ def reset_state(monkeypatch):
     """Isolate in-memory stores and disable live SMTP sockets for deterministic offline tests."""
     main.otp_store.clear()
     main.rate_limit_store.clear()
+    monkeypatch.setattr(main, "BREVO_API_KEY", "")
     monkeypatch.setattr(main, "SMTP_USER", "")
     monkeypatch.setattr(main, "SMTP_PASSWORD", "")
     yield
@@ -118,3 +119,30 @@ def test_verify_otp_expired_ttl_fails():
     assert res.status_code == 400
     assert "expired" in res.json()["detail"].lower()
     assert email not in main.otp_store
+
+
+def test_health_check_and_brevo_https_dispatch(monkeypatch):
+    health = client.get("/health")
+    assert health.status_code == 200
+    assert health.json()["status"] == "ok"
+
+    monkeypatch.setattr(main, "BREVO_API_KEY", "xkeysib-test-key")
+    monkeypatch.setattr(main, "SMTP_FROM_EMAIL", "genbanksecurity@gmail.com")
+
+    class FakeResp:
+        status = 201
+        def __enter__(self):
+            return self
+        def __exit__(self, *args):
+            return False
+
+    captured = {}
+    def fake_urlopen(req, timeout=10):
+        captured["url"] = req.full_url
+        captured["api_key"] = req.get_header("Api-key")
+        return FakeResp()
+
+    monkeypatch.setattr(main.urllib.request, "urlopen", fake_urlopen)
+    assert main.send_email_otp("visitor@example.com", "123456") is True
+    assert captured["url"] == "https://api.brevo.com/v3/smtp/email"
+    assert captured["api_key"] == "xkeysib-test-key"

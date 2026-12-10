@@ -7,7 +7,7 @@
 [![MySQL](https://img.shields.io/badge/MySQL-9.0%20%2F%208.0-4479A1?logo=mysql&logoColor=white)](https://www.mysql.com/)
 [![Spring Security](https://img.shields.io/badge/Spring%20Security-6%2B-6DB33F?logo=springsecurity&logoColor=white)](https://spring.io/projects/spring-security)
 [![GenBank Automated CI](https://github.com/patilsoham189-cpu/GenBank/actions/workflows/ci.yml/badge.svg)](https://github.com/patilsoham189-cpu/GenBank/actions/workflows/ci.yml)
-[![Tests](https://img.shields.io/badge/Tests-48%20Passing-25A162?logo=junit5&logoColor=white)](https://junit.org/junit5/)
+[![Tests](https://img.shields.io/badge/Tests-49%20Passing-25A162?logo=junit5&logoColor=white)](https://junit.org/junit5/)
 [![License](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
 An enterprise-grade, polyglot Core Banking System (CBS) and Retail Internet Banking platform. Built with **Spring Boot 4 (Java 21)** for core financial ledger transactions and customer management, paired with a dedicated **Python FastAPI** microservice for cryptographic multi-factor authentication (OTP) and e-KYC validation.
@@ -103,7 +103,7 @@ GenBank/
 ├── Auth-Service/               # Python FastAPI Microservice
 │   ├── Dockerfile              # Container image for FastAPI OTP service
 │   ├── main.py                 # FastAPI OTP endpoints, async Gmail SMTP pool, rate limiter & TTL
-│   ├── test_main.py            # 7 automated pytest endpoint & security tests
+│   ├── test_main.py            # 8 automated pytest endpoint & security tests
 │   ├── requirements.txt        # Python microservice runtime dependencies
 │   ├── requirements-test.txt   # Pytest & HTTPX automated test dependencies
 │   └── latest_otp.txt          # Local terminal OTP output log (gitignored)
@@ -131,6 +131,7 @@ GenBank/
 │           └── application-test.properties         # Isolated H2 MySQL-mode test database config
 ├── Dockerfile                  # Container image for Spring Boot core banking platform
 ├── docker-compose.yml          # Multi-container orchestration (MySQL + FastAPI + Spring Boot)
+├── render.yaml                 # Render Free-Tier Blueprint (Spring Boot + FastAPI)
 ├── run.bat                     # 1-Click accelerated launcher for Windows
 ├── run.sh                      # 1-Click launcher for Linux / macOS / Docker
 ├── run-tests.bat               # 1-Click full-stack automated test runner (Pytest + Maven)
@@ -207,7 +208,7 @@ chmod +x run.sh
 
 ## Running Automated Tests
 
-The project ships with **48 automated tests** (41 Java tests running on an isolated in-memory H2 MySQL-mode database + 7 Python FastAPI `pytest` tests) plus CI automation via GitHub Actions:
+The project ships with **49 automated tests** (41 Java tests running on an isolated in-memory H2 MySQL-mode database + 8 Python FastAPI `pytest` tests) plus CI automation via GitHub Actions:
 
 ### 1. Run the Full Automated Suite
 On Windows (runs both FastAPI `pytest` and Maven `test`):
@@ -219,7 +220,7 @@ Or run manually per service:
 # Spring Boot Unit, Security/CSRF, MockMvc HTML & Concurrency Tests (41 tests)
 ./mvnw test
 
-# Python FastAPI OTP Microservice Tests (7 tests)
+# Python FastAPI OTP Microservice Tests (8 tests)
 cd Auth-Service
 pip install -r requirements-test.txt
 pytest -v

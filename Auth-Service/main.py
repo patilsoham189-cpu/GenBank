@@ -1,8 +1,10 @@
+import json
 import os
 import time
 import secrets
 import smtplib
 import threading
+import urllib.request
 from email.message import EmailMessage
 from typing import Dict, Any, List
 
@@ -38,13 +40,17 @@ def _load_env_file():
 
 _load_env_file()
 
-# SMTP Configuration (Optional - falls back gracefully to demo mode if not set)
+# Email Delivery Configuration (Optional - falls back gracefully to demo mode if unset)
+# 1. HTTPS Email API (Brevo - works on free cloud hosts like Render/Railway that block SMTP port 587)
+BREVO_API_KEY = os.getenv("BREVO_API_KEY", "").strip()
+
+# 2. Standard SMTP Configuration (ideal for local runs and unrestricted servers)
 SMTP_HOST = os.getenv("SMTP_HOST", "smtp.gmail.com")
 SMTP_PORT = int(os.getenv("SMTP_PORT", "587"))
 SMTP_USER = os.getenv("SMTP_USER", "")
 SMTP_PASSWORD = os.getenv("SMTP_PASSWORD", "").replace(" ", "")
 SMTP_FROM_NAME = os.getenv("SMTP_FROM_NAME", "GenBank Security")
-SMTP_FROM_EMAIL = os.getenv("SMTP_FROM_EMAIL", "security@genbank.com")
+SMTP_FROM_EMAIL = os.getenv("SMTP_FROM_EMAIL", SMTP_USER or "security@genbank.com")
 
 # In-memory stores
 otp_store: Dict[str, Dict[str, Any]] = {}
@@ -102,44 +108,16 @@ def startup_event():
     if SMTP_USER and SMTP_PASSWORD:
         threading.Thread(target=_get_smtp_conn, daemon=True).start()
 
-def send_email_otp(email: str, otp: str) -> bool:
-    """
-    Sends an OTP to the given email address.
-    If SMTP credentials are provided, dispatches an authentic branded HTML email.
-    Otherwise, logs to terminal and allows graceful demo fallback.
-    """
-    print("\n" + "=" * 58)
-    print(" [GENBANK SECURE OTP DISPATCH]")
-    print(f" Recipient Email : {email}")
-    print(f" >>> ONE-TIME PASSWORD (OTP): {otp} <<<")
-    print(" (Valid for 5 minutes. Enter this code into the portal)")
-    print("=" * 58 + "\n")
+@app.get("/")
+@app.get("/health")
+def health_check() -> Dict[str, str]:
+    """Health check endpoint for cloud container orchestrators (Render, Railway, Docker)."""
+    return {"status": "ok", "service": "GenBank OTP Microservice"}
 
-    dispatched = False
 
-    # Dispatch authentic email if SMTP credentials are provided
-    if SMTP_USER and SMTP_PASSWORD:
-        try:
-            msg = EmailMessage()
-            msg["Subject"] = f"Your GenBank Verification Code: {otp}"
-            msg["From"] = f"{SMTP_FROM_NAME} <{SMTP_FROM_EMAIL}>"
-            msg["Reply-To"] = "no-reply@genbank.com"
-            msg["To"] = email
-
-            # Plain text fallback
-            msg.set_content(f"""GenBank Online Banking - Verification Code
-
-Hello,
-
-Your One-Time Password (OTP) for account verification is: {otp}
-
-This code is valid for 5 minutes. Please do not share this code with anyone.
-
-GenBank Security Operations
-""")
-
-            # Enterprise Branded HTML Email
-            html_content = f"""<!DOCTYPE html>
+def _build_otp_html(otp: str) -> str:
+    """Renders the branded GenBank OTP verification email body."""
+    return f"""<!DOCTYPE html>
 <html>
 <head><meta charset="UTF-8"/></head>
 <body style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; background-color: #f8fafc; margin: 0; padding: 24px;">
@@ -164,6 +142,76 @@ GenBank Security Operations
   </div>
 </body>
 </html>"""
+
+
+def _send_via_brevo(email: str, otp: str, html_content: str) -> bool:
+    """Dispatches OTP over HTTPS (port 443) via Brevo Transactional Email API."""
+    payload = json.dumps({
+        "sender": {"name": SMTP_FROM_NAME, "email": SMTP_FROM_EMAIL},
+        "to": [{"email": email}],
+        "replyTo": {"email": "no-reply@genbank.com", "name": SMTP_FROM_NAME},
+        "subject": f"Your GenBank Verification Code: {otp}",
+        "htmlContent": html_content,
+    }).encode("utf-8")
+    req = urllib.request.Request(
+        "https://api.brevo.com/v3/smtp/email",
+        data=payload,
+        headers={
+            "api-key": BREVO_API_KEY,
+            "Content-Type": "application/json",
+            "Accept": "application/json",
+        },
+        method="POST",
+    )
+    with urllib.request.urlopen(req, timeout=10) as resp:
+        return 200 <= resp.status < 300
+
+
+def send_email_otp(email: str, otp: str) -> bool:
+    """
+    Sends an OTP to the given email address.
+    Uses Brevo HTTPS API (port 443, ideal for free cloud PaaS) or SMTP if configured,
+    otherwise logs to terminal for graceful demo fallback.
+    """
+    global _smtp_conn
+    print("\n" + "=" * 58)
+    print(" [GENBANK SECURE OTP DISPATCH]")
+    print(f" Recipient Email : {email}")
+    print(f" >>> ONE-TIME PASSWORD (OTP): {otp} <<<")
+    print(" (Valid for 5 minutes. Enter this code into the portal)")
+    print("=" * 58 + "\n")
+
+    html_content = _build_otp_html(otp)
+
+    if BREVO_API_KEY:
+        try:
+            if _send_via_brevo(email, otp, html_content):
+                print(f"[BREVO HTTPS] Successfully dispatched live email to {email}")
+                return True
+        except Exception as e:
+            print(f"[BREVO NOTICE] HTTPS dispatch failed ({e}).")
+
+    dispatched = False
+
+    # Dispatch authentic email via SMTP if credentials are provided
+    if SMTP_USER and SMTP_PASSWORD:
+        try:
+            msg = EmailMessage()
+            msg["Subject"] = f"Your GenBank Verification Code: {otp}"
+            msg["From"] = f"{SMTP_FROM_NAME} <{SMTP_FROM_EMAIL}>"
+            msg["Reply-To"] = "no-reply@genbank.com"
+            msg["To"] = email
+
+            msg.set_content(f"""GenBank Online Banking - Verification Code
+
+Hello,
+
+Your One-Time Password (OTP) for account verification is: {otp}
+
+This code is valid for 5 minutes. Please do not share this code with anyone.
+
+GenBank Security Operations
+""")
             msg.add_alternative(html_content, subtype="html")
 
             conn = _get_smtp_conn()
@@ -178,7 +226,8 @@ GenBank Security Operations
                     if fresh_conn:
                         fresh_conn.send_message(msg)
                         dispatched = True
-            print(f"[SMTP] Successfully dispatched live email to {email}")
+            if dispatched:
+                print(f"[SMTP] Successfully dispatched live email to {email}")
         except Exception as e:
             print(f"[SMTP NOTICE] Live email dispatch skipped ({e}). Falling back to demo mode.")
 
@@ -221,7 +270,7 @@ def generate_otp(request: OTPRequest) -> Dict[str, Any]:
         "attempts": 0
     }
     
-    email_sent = bool(SMTP_USER and SMTP_PASSWORD)
+    email_sent = bool(BREVO_API_KEY or (SMTP_USER and SMTP_PASSWORD))
     if email_sent:
         # Asynchronously dispatch email in background thread so the HTTP response returns in < 50ms
         threading.Thread(target=send_email_otp, args=(request.email, otp), daemon=True).start()
