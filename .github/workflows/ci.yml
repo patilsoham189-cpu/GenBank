@@ -21,7 +21,7 @@ jobs:
           cache: maven
 
       - name: Run Unit, Security, and MockMvc Integration Tests
-        run: ./mvnw -B test
+        run: chmod +x mvnw && ./mvnw -B test
 
   otp-service-tests:
     name: FastAPI OTP Microservice Tests
