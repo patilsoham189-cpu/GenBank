@@ -30,8 +30,25 @@ public class BankingService {
     private final PasswordEncoder passwordEncoder;
     private final RestTemplate restTemplate;
 
-    @Value("${genbank.otp.service.url}")
+    @Value("${genbank.otp.service.url:}")
     private String otpServiceUrl;
+
+    @Value("${genbank.otp.service.host:}")
+    private String otpServiceHost;
+
+    private String resolveOtpBaseUrl() {
+        if (otpServiceUrl != null && !otpServiceUrl.isBlank()) {
+            return otpServiceUrl.trim().replaceAll("/+$", "");
+        }
+        if (otpServiceHost != null && !otpServiceHost.isBlank()) {
+            String host = otpServiceHost.trim();
+            if (!host.startsWith("http://") && !host.startsWith("https://")) {
+                host = "https://" + host;
+            }
+            return host.replaceAll("/+$", "") + "/api/otp";
+        }
+        return "http://127.0.0.1:8000/api/otp";
+    }
 
     /**
      * Constructor injection for all dependencies.
@@ -219,7 +236,7 @@ public class BankingService {
         try {
             Map<String, String> request = new HashMap<>();
             request.put("email", email);
-            Map<?, ?> response = restTemplate.postForObject(otpServiceUrl + "/generate", request, Map.class);
+            Map<?, ?> response = restTemplate.postForObject(resolveOtpBaseUrl() + "/generate", request, Map.class);
             Map<String, Object> result = new HashMap<>();
             String otp = (response != null && response.get("otp") != null) ? response.get("otp").toString() : "";
             boolean emailSent = (response != null && Boolean.TRUE.equals(response.get("email_sent")));
@@ -256,7 +273,7 @@ public class BankingService {
             Map<String, String> request = new HashMap<>();
             request.put("email", email);
             request.put("otp", otp);
-            restTemplate.postForObject(otpServiceUrl + "/verify", request, Map.class);
+            restTemplate.postForObject(resolveOtpBaseUrl() + "/verify", request, Map.class);
             return true;
         } catch (Exception e) {
             return false;

@@ -30,8 +30,11 @@ services:
         sync: false
       - key: DB_PASSWORD
         sync: false
-      - key: OTP_SERVICE_URL
-        sync: false
+      - key: OTP_SERVICE_HOST
+        fromService:
+          type: web
+          name: genbank-auth
+          envVarKey: RENDER_EXTERNAL_HOSTNAME
       - key: AUTO_OPEN_BROWSER
         value: "false"
       - key: DB_POOL_SIZE
