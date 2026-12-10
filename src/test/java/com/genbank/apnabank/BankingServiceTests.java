@@ -13,6 +13,9 @@ import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
 import org.springframework.security.crypto.password.PasswordEncoder;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.HttpStatusCode;
+import org.springframework.web.client.HttpClientErrorException;
 import org.springframework.web.client.RestClientException;
 import org.springframework.web.client.RestTemplate;
 
@@ -456,6 +459,24 @@ class BankingServiceTests {
         IllegalStateException ex = assertThrows(IllegalStateException.class,
                 () -> bankingService.sendOtpDetailed("new@example.com"));
         assertTrue(ex.getMessage().contains("unreachable"));
+    }
+
+    @Test
+    @DisplayName("sendOtpDetailed should surface rate-limit (429) and validation (422) errors clearly instead of unreachable")
+    void sendOtpDetailed_HttpErrorResponses_ShouldNotSayUnreachable() {
+        when(userRepository.existsByEmail("new@example.com")).thenReturn(false);
+
+        when(restTemplate.postForObject(anyString(), any(), eq(Map.class)))
+                .thenThrow(HttpClientErrorException.create(HttpStatus.TOO_MANY_REQUESTS, "Too Many Requests", null, null, null));
+        IllegalArgumentException rateEx = assertThrows(IllegalArgumentException.class,
+                () -> bankingService.sendOtpDetailed("new@example.com"));
+        assertTrue(rateEx.getMessage().contains("Too many OTP requests"));
+
+        when(restTemplate.postForObject(anyString(), any(), eq(Map.class)))
+                .thenThrow(HttpClientErrorException.create(HttpStatusCode.valueOf(422), "Unprocessable Content", null, null, null));
+        IllegalArgumentException valEx = assertThrows(IllegalArgumentException.class,
+                () -> bankingService.sendOtpDetailed("new@example.com"));
+        assertTrue(valEx.getMessage().contains("valid email address"));
     }
 
     @Test

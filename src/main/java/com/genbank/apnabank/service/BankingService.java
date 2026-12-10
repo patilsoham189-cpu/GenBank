@@ -13,6 +13,7 @@ import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.client.RestClientException;
+import org.springframework.web.client.RestClientResponseException;
 import org.springframework.web.client.RestTemplate;
 
 import java.math.BigDecimal;
@@ -232,6 +233,14 @@ public class BankingService {
             result.put("emailSent", emailSent);
             result.put("message", message);
             return result;
+        } catch (RestClientResponseException e) {
+            if (e.getStatusCode().value() == 429) {
+                throw new IllegalArgumentException("Too many OTP requests. Please wait a few minutes and try again.", e);
+            }
+            if (e.getStatusCode().value() == 422) {
+                throw new IllegalArgumentException("Please provide a valid email address for OTP verification.", e);
+            }
+            throw new IllegalArgumentException("OTP request rejected by authentication service (" + e.getStatusCode().value() + ").", e);
         } catch (RestClientException e) {
             throw new IllegalStateException("OTP microservice is unreachable. Please ensure the Python service is running on port 8000.", e);
         } catch (Exception e) {

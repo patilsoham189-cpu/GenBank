@@ -8,6 +8,8 @@ import com.genbank.apnabank.model.User;
 import com.genbank.apnabank.repository.AdminRepository;
 import com.genbank.apnabank.repository.TransactionRepository;
 import com.genbank.apnabank.repository.UserRepository;
+import com.genbank.apnabank.service.BankingService;
+import org.hamcrest.Matchers;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -25,6 +27,10 @@ import org.springframework.web.client.RestTemplate;
 import java.math.BigDecimal;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.*;
@@ -50,6 +56,9 @@ class BankControllerIntegrationTests {
 
     @Autowired
     private TransactionRepository transactionRepository;
+
+    @Autowired
+    private BankingService bankingService;
 
     @MockitoBean
     private RestTemplate restTemplate;
@@ -313,6 +322,27 @@ class BankControllerIntegrationTests {
         assertEquals(2, senderTxs.size());
         assertEquals(TransactionType.DEBIT, senderTxs.get(0).getType());
 
+        // Verify updated balance and debit passbook entry literally render in sender's HTML dashboard
+        mockMvc.perform(get("/user/dashboard").session(senderSession))
+                .andExpect(status().isOk())
+                .andExpect(content().string(Matchers.containsString("749.50")))
+                .andExpect(content().string(Matchers.containsString("Fund Transfer to Receiver Two")))
+                .andExpect(content().string(Matchers.containsString(senderTxs.get(0).getReferenceId())));
+
+        // Verify credited balance and credit passbook entry literally render in receiver's HTML dashboard
+        MockHttpSession receiverSession = (MockHttpSession) mockMvc.perform(post("/user/login")
+                        .with(csrf())
+                        .param("email", "receiver@example.com")
+                        .param("password", "Receiver@123"))
+                .andExpect(status().is3xxRedirection())
+                .andReturn().getRequest().getSession(false);
+
+        mockMvc.perform(get("/user/dashboard").session(receiverSession))
+                .andExpect(status().isOk())
+                .andExpect(content().string(Matchers.containsString("1,250.50")))
+                .andExpect(content().string(Matchers.containsString("Fund Transfer from Sender One")))
+                .andExpect(content().string(Matchers.containsString(senderTxs.get(0).getReferenceId())));
+
         // 4. Admin logs in via email, searches customers, and freezes sender
         MockHttpSession adminSession = (MockHttpSession) mockMvc.perform(post("/admin/login")
                         .with(csrf())
@@ -325,7 +355,9 @@ class BankControllerIntegrationTests {
         mockMvc.perform(get("/admin/dashboard").session(adminSession).param("search", "Sender"))
                 .andExpect(status().isOk())
                 .andExpect(view().name("admin_dashboard"))
-                .andExpect(model().attribute("customerCount", 2));
+                .andExpect(model().attribute("customerCount", 2))
+                .andExpect(content().string(Matchers.containsString("2,000.00")))
+                .andExpect(content().string(Matchers.containsString(sender.getAccountNumber())));
 
         mockMvc.perform(post("/admin/customer/freeze")
                         .with(csrf())
@@ -363,5 +395,48 @@ class BankControllerIntegrationTests {
 
         assertEquals(0, new BigDecimal("700.00").compareTo(userRepository.findById(sender.getId()).orElseThrow().getBalance()));
         assertEquals(0, new BigDecimal("1300.00").compareTo(userRepository.findById(receiver.getId()).orElseThrow().getBalance()));
+    }
+
+    @Test
+    @DisplayName("Concurrent transfers protect against double-spend and conserve total balance")
+    void concurrentTransfers_NeverCauseOverdraftOrLostUpdate() throws Exception {
+        User sender = registerViaMvc("Race Sender", "racesender@example.com", "9876543218", "Pass@123");
+        User receiver = registerViaMvc("Race Receiver", "racereceiver@example.com", "9876543219", "Pass@123");
+
+        ExecutorService pool = Executors.newFixedThreadPool(2);
+        CountDownLatch ready = new CountDownLatch(2);
+        CountDownLatch start = new CountDownLatch(1);
+
+        java.util.concurrent.Callable<Boolean> attemptTransfer = () -> {
+            ready.countDown();
+            start.await();
+            try {
+                String res = bankingService.transferMoney(
+                        sender.getId(),
+                        receiver.getAccountNumber(),
+                        receiver.getIfscCode(),
+                        new BigDecimal("600.00"));
+                return res.startsWith("SUCCESS");
+            } catch (Exception optimisticLockOrRollback) {
+                return false;
+            }
+        };
+
+        Future<Boolean> f1 = pool.submit(attemptTransfer);
+        Future<Boolean> f2 = pool.submit(attemptTransfer);
+        ready.await();
+        start.countDown();
+
+        int successes = (f1.get() ? 1 : 0) + (f2.get() ? 1 : 0);
+        pool.shutdown();
+
+        User finalSender = userRepository.findById(sender.getId()).orElseThrow();
+        User finalReceiver = userRepository.findById(receiver.getId()).orElseThrow();
+
+        // At most ONE ₹600 transfer may succeed out of a ₹1,000 balance
+        assertEquals(1, successes, "Exactly one ₹600 transfer should succeed; second must be rejected");
+        assertEquals(0, new BigDecimal("400.00").compareTo(finalSender.getBalance()));
+        assertEquals(0, new BigDecimal("1600.00").compareTo(finalReceiver.getBalance()));
+        assertEquals(0, new BigDecimal("2000.00").compareTo(finalSender.getBalance().add(finalReceiver.getBalance())));
     }
 }
