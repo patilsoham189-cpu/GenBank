@@ -8,9 +8,12 @@
 [![Spring Security](https://img.shields.io/badge/Spring%20Security-6%2B-6DB33F?logo=springsecurity&logoColor=white)](https://spring.io/projects/spring-security)
 [![GenBank Automated CI](https://github.com/patilsoham189-cpu/GenBank/actions/workflows/ci.yml/badge.svg)](https://github.com/patilsoham189-cpu/GenBank/actions/workflows/ci.yml)
 [![Tests](https://img.shields.io/badge/Tests-49%20Passing-25A162?logo=junit5&logoColor=white)](https://junit.org/junit5/)
+[![Live Demo](https://img.shields.io/badge/Live_Demo-Render_Cloud-46E3B7?logo=render&logoColor=black)](https://genbank-portal.onrender.com/)
 [![License](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
 An enterprise-grade, polyglot Core Banking System (CBS) and Retail Internet Banking platform. Built with **Spring Boot 4 (Java 21)** for core financial ledger transactions and customer management, paired with a dedicated **Python FastAPI** microservice for cryptographic multi-factor authentication (OTP) and e-KYC validation.
+
+> **Live Deployment:** [https://genbank-portal.onrender.com/](https://genbank-portal.onrender.com/) *(Hosted on Render Free Tier + TiDB Cloud Starter + Brevo HTTPS OTP; initial cold wake-up after 15m idle takes ~30–50s).*
 
 ---
 
