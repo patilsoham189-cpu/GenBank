@@ -1,5 +1,6 @@
 package com.genbank.apnabank.controller;
 
+import com.genbank.apnabank.dto.AdminCreditRequest;
 import com.genbank.apnabank.dto.SignupRequest;
 import com.genbank.apnabank.dto.TransferRequest;
 import com.genbank.apnabank.model.AccountStatus;
@@ -314,6 +315,38 @@ public class BankController {
             redirectAttributes.addFlashAttribute("error", "Transfer could not be completed due to a concurrent update. Please refresh and try again.");
         }
         return "redirect:/user/dashboard";
+    }
+
+    /**
+     * Admin CBS action: teller cash credit into an active customer account.
+     */
+    @PostMapping("/admin/customer/credit")
+    public String creditCustomer(@Valid @ModelAttribute AdminCreditRequest creditRequest,
+                                 BindingResult bindingResult,
+                                 HttpSession session,
+                                 RedirectAttributes redirectAttributes) {
+        Admin admin = (Admin) session.getAttribute(SESSION_ADMIN_USER);
+        if (admin == null) return "redirect:/";
+
+        if (bindingResult.hasErrors()) {
+            redirectAttributes.addFlashAttribute("error",
+                    bindingResult.getFieldErrors().get(0).getDefaultMessage());
+            return "redirect:/admin/dashboard";
+        }
+
+        try {
+            String result = bankingService.adminCreditAccount(
+                    creditRequest.getUserId(),
+                    creditRequest.getAmount(),
+                    creditRequest.getNarration()
+            );
+            redirectAttributes.addFlashAttribute("message", result);
+        } catch (IllegalArgumentException e) {
+            redirectAttributes.addFlashAttribute("error", e.getMessage());
+        } catch (ObjectOptimisticLockingFailureException | CannotAcquireLockException e) {
+            redirectAttributes.addFlashAttribute("error", "Credit could not be completed due to a concurrent update. Please try again.");
+        }
+        return "redirect:/admin/dashboard";
     }
 
     /**

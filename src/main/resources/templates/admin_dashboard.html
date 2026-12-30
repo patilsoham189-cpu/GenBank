@@ -77,6 +77,27 @@
         </div>
     </div>
 
+    <!-- CBS Teller Cash Credit Desk (Only authorized admins can credit accounts) -->
+    <div class="panel">
+        <div class="panel-heading">CBS Teller Cash Credit Desk</div>
+        <div class="panel-body">
+            <form th:action="@{/admin/customer/credit}" method="post" style="display: flex; gap: 12px; flex-wrap: wrap; align-items: center;">
+                <select name="userId" required style="flex: 2; min-width: 220px; padding: 10px 12px; border: 1.5px solid #ced4da; border-radius: 4px; font-size: 13px; background: #fff;">
+                    <option value="">Select Active Customer Account...</option>
+                    <option th:each="c : ${customers}"
+                            th:if="${c.status.name() == 'ACTIVE'}"
+                            th:value="${c.id}"
+                            th:text="${c.accountNumber} + ' — ' + ${c.fullName} + ' (₹ ' + ${#numbers.formatDecimal(c.balance, 1, 'COMMA', 2, 'POINT')} + ')'">
+                        GB000 — Customer
+                    </option>
+                </select>
+                <input type="number" name="amount" required min="1.00" max="100000.00" step="0.01" placeholder="Amount (₹)" style="flex: 1; min-width: 130px; padding: 10px 12px; border: 1.5px solid #ced4da; border-radius: 4px; font-size: 13px;">
+                <input type="text" name="narration" maxlength="120" placeholder="Remark (optional, e.g., Branch Cash Deposit)" style="flex: 2; min-width: 200px; padding: 10px 12px; border: 1.5px solid #ced4da; border-radius: 4px; font-size: 13px;">
+                <button type="submit" style="padding: 10px 20px; background: #28a745; color: white; border: none; border-radius: 4px; font-weight: bold; cursor: pointer;" onclick="return confirm('Credit this amount to the selected customer account?')">Credit Account</button>
+            </form>
+        </div>
+    </div>
+
     <!-- Customer Master Panel with Live Search and Controls -->
     <div class="panel">
         <div class="panel-heading">Retail Customer Master Directory</div>

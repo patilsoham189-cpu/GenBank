@@ -55,8 +55,9 @@ services:
         value: "true"
       - key: DEMO_MODE
         value: "false"
+      # Portfolio demo balance (₹1,000 virtual credit for OTP-verified signups; set 0.00 for real-money use)
       - key: SIGNUP_WELCOME_BONUS
-        value: "0.00"
+        value: "1000.00"
       - key: AUTO_OPEN_BROWSER
         value: "false"
       - key: DB_POOL_SIZE

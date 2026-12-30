@@ -417,6 +417,61 @@ class BankControllerIntegrationTests {
     }
 
     @Test
+    @DisplayName("CBS Admin Teller Credit Desk enforces ADMIN role, CSRF, and updates HTML passbook")
+    void adminTellerCreditDesk_RoleCsrfAndLedger() throws Exception {
+        User customer = registerViaMvc("Demo Customer", "demo.credit@example.com", "9876543216", "Pass@1234");
+        MockHttpSession userSession = (MockHttpSession) mockMvc.perform(post("/user/login")
+                        .with(csrf())
+                        .param("email", "demo.credit@example.com")
+                        .param("password", "Pass@1234"))
+                .andExpect(status().is3xxRedirection())
+                .andReturn().getRequest().getSession(false);
+
+        // Regular customer cannot access admin teller credit endpoint
+        mockMvc.perform(post("/admin/customer/credit")
+                        .with(csrf())
+                        .session(userSession)
+                        .param("userId", String.valueOf(customer.getId()))
+                        .param("amount", "500.00"))
+                .andExpect(status().is3xxRedirection())
+                .andExpect(redirectedUrl("/"));
+
+        // Admin login
+        MockHttpSession adminSession = (MockHttpSession) mockMvc.perform(post("/admin/login")
+                        .with(csrf())
+                        .param("email", TEST_ADMIN_EMAIL)
+                        .param("password", TEST_ADMIN_PASSWORD))
+                .andExpect(status().is3xxRedirection())
+                .andReturn().getRequest().getSession(false);
+
+        // Missing CSRF is rejected with 403
+        mockMvc.perform(post("/admin/customer/credit")
+                        .session(adminSession)
+                        .param("userId", String.valueOf(customer.getId()))
+                        .param("amount", "500.00"))
+                .andExpect(status().isForbidden());
+
+        // Valid admin credit updates balance & records CSH ledger entry
+        mockMvc.perform(post("/admin/customer/credit")
+                        .with(csrf())
+                        .session(adminSession)
+                        .param("userId", String.valueOf(customer.getId()))
+                        .param("amount", "500.00")
+                        .param("narration", "Branch Demo Deposit"))
+                .andExpect(status().is3xxRedirection())
+                .andExpect(redirectedUrl("/admin/dashboard"))
+                .andExpect(flash().attributeExists("message"));
+
+        assertEquals(0, new BigDecimal("1500.00").compareTo(userRepository.findById(customer.getId()).orElseThrow().getBalance()));
+
+        mockMvc.perform(get("/user/dashboard").session(userSession))
+                .andExpect(status().isOk())
+                .andExpect(content().string(Matchers.containsString("1,500.00")))
+                .andExpect(content().string(Matchers.containsString("Branch Demo Deposit")))
+                .andExpect(content().string(Matchers.containsString("CSH")));
+    }
+
+    @Test
     @DisplayName("Concurrent transfers protect against double-spend and conserve total balance")
     void concurrentTransfers_NeverCauseOverdraftOrLostUpdate() throws Exception {
         User sender = registerViaMvc("Race Sender", "racesender@example.com", "9876543218", "Pass@1234");

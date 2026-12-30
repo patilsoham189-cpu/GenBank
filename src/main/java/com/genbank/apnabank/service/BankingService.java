@@ -423,6 +423,57 @@ public class BankingService {
     }
 
     /**
+     * Admin CBS teller action: credits funds to an active customer account and records a CREDIT ledger entry.
+     */
+    @Transactional
+    public String adminCreditAccount(Long userId, BigDecimal amount, String narration) {
+        if (amount == null || amount.compareTo(BigDecimal.ONE) < 0) {
+            throw new IllegalArgumentException("Invalid credit amount. Minimum credit is ₹1.00.");
+        }
+        if (amount.scale() > 2) {
+            throw new IllegalArgumentException("Invalid credit amount. Maximum 2 decimal places are allowed.");
+        }
+        if (amount.compareTo(MAX_SINGLE_TRANSFER) > 0) {
+            throw new IllegalArgumentException("Credit rejected: Maximum single teller credit is ₹1,00,000.00.");
+        }
+
+        User user = userRepository.findById(userId)
+                .orElseThrow(() -> new IllegalArgumentException("Account not found."));
+
+        if (user.getStatus() != AccountStatus.ACTIVE) {
+            throw new IllegalArgumentException("Credit rejected: Account is currently " + user.getStatus() + ".");
+        }
+
+        BigDecimal normalizedAmount = amount.setScale(2, java.math.RoundingMode.UNNECESSARY);
+        String cleanNarration = (narration == null || narration.trim().isEmpty())
+                ? "CBS Branch Teller Cash Deposit"
+                : narration.trim();
+        if (cleanNarration.length() > 120) {
+            cleanNarration = cleanNarration.substring(0, 120);
+        }
+
+        user.setBalance(user.getBalance().add(normalizedAmount));
+        userRepository.save(user);
+
+        String refId = generateReferenceId("CSH");
+        Transaction creditTx = new Transaction(
+                user.getId(),
+                refId,
+                user.getAccountNumber(),
+                "CBS-TELLER",
+                "GenBank Branch Teller",
+                TransactionType.CREDIT,
+                normalizedAmount,
+                user.getBalance(),
+                cleanNarration
+        );
+        transactionRepository.save(creditTx);
+
+        log.info("CBS admin credited ₹{} to account ID {} (Ref: {})", normalizedAmount, userId, refId);
+        return "SUCCESS: ₹" + normalizedAmount + " credited to " + user.getFullName() + " (Ref: " + refId + ").";
+    }
+
+    /**
      * Admin action: updates customer account status (e.g. ACTIVE, FROZEN, BLOCKED).
      */
     @Transactional

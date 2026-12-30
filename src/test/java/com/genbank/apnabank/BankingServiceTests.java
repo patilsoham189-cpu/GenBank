@@ -544,6 +544,62 @@ class BankingServiceTests {
         assertEquals(new BigDecimal("1500.00"), beneficiary.getBalance());
     }
 
+    // ---- Admin Teller Credit Tests ----
+
+    @Test
+    @DisplayName("adminCreditAccount should credit active customer balance and record CSH CREDIT ledger entry")
+    void adminCreditAccount_ValidActiveAccount_ShouldSucceed() {
+        User user = new User();
+        user.setId(1L);
+        user.setFullName("Aarav Sharma");
+        user.setAccountNumber("GB1234567890");
+        user.setBalance(new BigDecimal("1000.00"));
+        user.setStatus(AccountStatus.ACTIVE);
+
+        when(userRepository.findById(1L)).thenReturn(Optional.of(user));
+        when(userRepository.save(any(User.class))).thenAnswer(inv -> inv.getArgument(0));
+
+        String result = bankingService.adminCreditAccount(1L, new BigDecimal("500.50"), "Branch Cash Deposit");
+
+        assertTrue(result.startsWith("SUCCESS"));
+        assertEquals(new BigDecimal("1500.50"), user.getBalance());
+        verify(transactionRepository).save(argThat(tx ->
+                tx.getType() == TransactionType.CREDIT &&
+                tx.getReferenceId().startsWith("CSH") &&
+                "CBS-TELLER".equals(tx.getCounterpartyAccount()) &&
+                tx.getAmount().compareTo(new BigDecimal("500.50")) == 0 &&
+                tx.getBalanceAfter().compareTo(new BigDecimal("1500.50")) == 0
+        ));
+    }
+
+    @Test
+    @DisplayName("adminCreditAccount should reject invalid, fractional-paise, and over-limit amounts")
+    void adminCreditAccount_InvalidAmounts_ShouldThrow() {
+        assertThrows(IllegalArgumentException.class,
+                () -> bankingService.adminCreditAccount(1L, BigDecimal.ZERO, null));
+        assertThrows(IllegalArgumentException.class,
+                () -> bankingService.adminCreditAccount(1L, new BigDecimal("10.123"), null));
+        assertThrows(IllegalArgumentException.class,
+                () -> bankingService.adminCreditAccount(1L, new BigDecimal("100000.01"), null));
+        verifyNoInteractions(userRepository, transactionRepository);
+    }
+
+    @Test
+    @DisplayName("adminCreditAccount should reject FROZEN or missing accounts")
+    void adminCreditAccount_FrozenOrMissing_ShouldThrow() {
+        User frozen = new User();
+        frozen.setId(1L);
+        frozen.setStatus(AccountStatus.FROZEN);
+        when(userRepository.findById(1L)).thenReturn(Optional.of(frozen));
+        assertThrows(IllegalArgumentException.class,
+                () -> bankingService.adminCreditAccount(1L, new BigDecimal("100.00"), "Test"));
+
+        when(userRepository.findById(999L)).thenReturn(Optional.empty());
+        assertThrows(IllegalArgumentException.class,
+                () -> bankingService.adminCreditAccount(999L, new BigDecimal("100.00"), "Test"));
+        verify(transactionRepository, never()).save(any());
+    }
+
     // ---- Admin Status Update & Query Tests ----
 
     @Test
