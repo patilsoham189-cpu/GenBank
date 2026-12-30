@@ -1,5 +1,7 @@
 package com.genbank.apnabank.service;
 
+import com.genbank.apnabank.config.BankConstants;
+import com.genbank.apnabank.dto.SignupRequest;
 import com.genbank.apnabank.model.AccountStatus;
 import com.genbank.apnabank.model.Admin;
 import com.genbank.apnabank.model.Transaction;
@@ -8,7 +10,12 @@ import com.genbank.apnabank.model.User;
 import com.genbank.apnabank.repository.AdminRepository;
 import com.genbank.apnabank.repository.TransactionRepository;
 import com.genbank.apnabank.repository.UserRepository;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.http.HttpEntity;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.MediaType;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -17,12 +24,17 @@ import org.springframework.web.client.RestClientResponseException;
 import org.springframework.web.client.RestTemplate;
 
 import java.math.BigDecimal;
+import java.security.SecureRandom;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.*;
 
 @Service
 public class BankingService {
+
+    private static final Logger log = LoggerFactory.getLogger(BankingService.class);
+    private static final SecureRandom SECURE_RANDOM = new SecureRandom();
+    private static final BigDecimal MAX_SINGLE_TRANSFER = new BigDecimal("100000.00");
 
     private final UserRepository userRepository;
     private final AdminRepository adminRepository;
@@ -36,6 +48,15 @@ public class BankingService {
     @Value("${genbank.otp.service.host:}")
     private String otpServiceHost;
 
+    @Value("${genbank.otp.service.api-key:}")
+    private String otpServiceApiKey;
+
+    @Value("${genbank.otp.demo-mode:false}")
+    private boolean otpDemoMode;
+
+    @Value("${genbank.signup.welcome-bonus:1000.00}")
+    private BigDecimal signupWelcomeBonus = new BigDecimal("1000.00");
+
     private String resolveOtpBaseUrl() {
         if (otpServiceUrl != null && !otpServiceUrl.isBlank()) {
             return otpServiceUrl.trim().replaceAll("/+$", "");
@@ -48,6 +69,19 @@ public class BankingService {
             return host.replaceAll("/+$", "") + "/api/otp";
         }
         return "http://127.0.0.1:8000/api/otp";
+    }
+
+    private HttpEntity<Map<String, String>> buildOtpRequestEntity(Map<String, String> body) {
+        HttpHeaders headers = new HttpHeaders();
+        headers.setContentType(MediaType.APPLICATION_JSON);
+        if (otpServiceApiKey != null && !otpServiceApiKey.isBlank()) {
+            headers.set("X-Internal-API-Key", otpServiceApiKey.trim());
+        }
+        return new HttpEntity<>(body, headers);
+    }
+
+    private String normalizeEmail(String email) {
+        return email == null ? "" : email.trim().toLowerCase(Locale.ROOT);
     }
 
     /**
@@ -66,82 +100,88 @@ public class BankingService {
     }
 
     /**
-     * Registers a new user with pre-flight duplicate checks, active status, hashed password,
-     * initial balance, and an activation reward transaction record.
+     * Registers a new customer from a validated SignupRequest DTO, preventing mass assignment.
+     */
+    @Transactional
+    public User registerCustomer(SignupRequest signupRequest) {
+        User newUser = new User();
+        newUser.setFullName(signupRequest.getFullName().trim());
+        newUser.setEmail(normalizeEmail(signupRequest.getEmail()));
+        newUser.setPhone(signupRequest.getPhone().trim());
+        newUser.setPassword(signupRequest.getPassword());
+        return registerUser(newUser);
+    }
+
+    /**
+     * Registers a new user with pre-flight duplicate checks, active status, BCrypt-hashed password,
+     * CSPRNG account number, configurable welcome bonus, and opening ledger entry.
+     * Explicitly clears id/version to guarantee INSERT semantics (never merge/overwrite).
      */
     @Transactional
     public User registerUser(User user) {
-        if (userRepository.existsByEmail(user.getEmail())) {
-            throw new IllegalArgumentException("An account with email " + user.getEmail() + " is already registered.");
-        }
-        if (userRepository.existsByPhone(user.getPhone())) {
-            throw new IllegalArgumentException("An account with phone number " + user.getPhone() + " is already registered.");
+        String cleanEmail = normalizeEmail(user.getEmail());
+        String cleanPhone = user.getPhone() == null ? "" : user.getPhone().trim();
+
+        if (userRepository.existsByEmailIgnoreCase(cleanEmail) || userRepository.existsByPhone(cleanPhone)) {
+            throw new IllegalArgumentException("Unable to complete registration. The provided email or phone number may already be in use.");
         }
 
-        // Generate unique account number
+        // Generate unique account number using CSPRNG
         String accNum;
         do {
-            accNum = "GB" + (1000000000L + new Random().nextInt(900000000));
+            long digits = 1000000000L + (Math.abs(SECURE_RANDOM.nextLong()) % 900000000L);
+            accNum = BankConstants.ACCOUNT_PREFIX + digits;
         } while (userRepository.existsByAccountNumber(accNum));
 
+        // Force INSERT semantics & server-controlled fields (defense in depth against mass assignment)
+        user.setId(null);
+        user.setVersion(null);
+        user.setEmail(cleanEmail);
+        user.setPhone(cleanPhone);
         user.setAccountNumber(accNum);
-        user.setIfscCode(com.genbank.apnabank.config.BankConstants.BANK_IFSC);
+        user.setIfscCode(BankConstants.BANK_IFSC);
         user.setStatus(AccountStatus.ACTIVE);
-        user.setBalance(new BigDecimal("1000.00"));
+
+        BigDecimal openingBalance = (signupWelcomeBonus != null && signupWelcomeBonus.compareTo(BigDecimal.ZERO) > 0)
+                ? signupWelcomeBonus.setScale(2, java.math.RoundingMode.HALF_UP)
+                : BigDecimal.ZERO.setScale(2, java.math.RoundingMode.HALF_UP);
+        user.setBalance(openingBalance);
         user.setPassword(passwordEncoder.encode(user.getPassword()));
 
         User savedUser = userRepository.save(user);
 
-        // Record initial activation ledger reward
-        String refId = generateReferenceId("REW");
-        Transaction welcomeTx = new Transaction(
-                savedUser.getId(),
-                refId,
-                savedUser.getAccountNumber(),
-                "SYSTEM",
-                "GenBank Digital Onboarding",
-                TransactionType.CREDIT,
-                savedUser.getBalance(),
-                savedUser.getBalance(),
-                "Initial Digital Account Activation Reward"
-        );
-        transactionRepository.save(welcomeTx);
+        if (openingBalance.compareTo(BigDecimal.ZERO) > 0) {
+            String refId = generateReferenceId("REW");
+            Transaction welcomeTx = new Transaction(
+                    savedUser.getId(),
+                    refId,
+                    savedUser.getAccountNumber(),
+                    "SYSTEM",
+                    "GenBank Digital Onboarding",
+                    TransactionType.CREDIT,
+                    openingBalance,
+                    openingBalance,
+                    "Initial Digital Account Activation Reward"
+            );
+            transactionRepository.save(welcomeTx);
+        }
 
         return savedUser;
     }
 
     /**
-     * Authenticates a retail customer by email and password (BCrypt with legacy fallback).
+     * Authenticates a retail customer strictly via BCrypt hash verification.
+     * Passwords are never trimmed; plaintext passwords are never accepted.
      */
     public Optional<User> loginUser(String email, String password) {
-        if (email == null || password == null) return Optional.empty();
-        String cleanEmail = email.trim();
-        String cleanPassword = password.trim();
+        if (email == null || password == null || password.isEmpty()) return Optional.empty();
+        String cleanEmail = normalizeEmail(email);
 
-        Optional<User> userOpt = userRepository.findByEmail(cleanEmail);
-        if (userOpt.isEmpty()) {
-            userOpt = userRepository.findAll().stream()
-                    .filter(u -> cleanEmail.equalsIgnoreCase(u.getEmail()))
-                    .findFirst();
-        }
-
+        Optional<User> userOpt = userRepository.findByEmailIgnoreCase(cleanEmail);
         if (userOpt.isPresent()) {
             User user = userOpt.get();
-            boolean matches = false;
-            try {
-                matches = passwordEncoder.matches(cleanPassword, user.getPassword())
-                        || passwordEncoder.matches(password, user.getPassword());
-            } catch (Exception ignored) {
-            }
-
-            // Fallback for legacy plain text passwords in database
-            if (!matches && (cleanPassword.equals(user.getPassword()) || password.equals(user.getPassword()))) {
-                user.setPassword(passwordEncoder.encode(cleanPassword));
-                userRepository.save(user);
-                matches = true;
-            }
-
-            if (matches) {
+            String storedHash = user.getPassword();
+            if (storedHash != null && storedHash.startsWith("$2") && passwordEncoder.matches(password, storedHash)) {
                 return Optional.of(user);
             }
         }
@@ -149,40 +189,18 @@ public class BankingService {
     }
 
     /**
-     * Authenticates an admin strictly by email and password (BCrypt with legacy fallback).
+     * Authenticates an admin strictly by official email and BCrypt password hash.
+     * No hardcoded passwords or plaintext fallbacks are permitted.
      */
     public Optional<Admin> loginAdmin(String email, String password) {
-        if (email == null || password == null) return Optional.empty();
-        String cleanEmail = email.trim();
-        String cleanPassword = password.trim();
+        if (email == null || password == null || password.isEmpty()) return Optional.empty();
+        String cleanEmail = normalizeEmail(email);
 
-        // Admin authentication is strictly restricted to authorized official administrator email
         Optional<Admin> adminOpt = adminRepository.findByEmailIgnoreCase(cleanEmail);
-
         if (adminOpt.isPresent()) {
             Admin admin = adminOpt.get();
-            boolean matches = false;
-            try {
-                matches = passwordEncoder.matches(cleanPassword, admin.getPassword())
-                        || passwordEncoder.matches(password, admin.getPassword());
-            } catch (Exception ignored) {
-            }
-
-            // Fallback 1: Legacy plain text passwords in database
-            if (!matches && (cleanPassword.equals(admin.getPassword()) || password.equals(admin.getPassword()))) {
-                admin.setPassword(passwordEncoder.encode(cleanPassword));
-                adminRepository.save(admin);
-                matches = true;
-            }
-
-            // Fallback 2: Support standard admin passwords (Admin@123 or password123)
-            if (!matches && ("Admin@123".equals(cleanPassword) || "password123".equals(cleanPassword))) {
-                admin.setPassword(passwordEncoder.encode(cleanPassword));
-                adminRepository.save(admin);
-                matches = true;
-            }
-
-            if (matches) {
+            String storedHash = admin.getPassword();
+            if (storedHash != null && storedHash.startsWith("$2") && passwordEncoder.matches(password, storedHash)) {
                 return Optional.of(admin);
             }
         }
@@ -209,46 +227,56 @@ public class BankingService {
     }
 
     /**
-     * Calculates the total deposit balance across all customer accounts.
+     * Calculates the total deposit balance across all customer accounts via SQL aggregate.
      */
     public BigDecimal getTotalDeposits() {
-        return userRepository.findAll().stream()
-                .map(User::getBalance)
-                .filter(Objects::nonNull)
-                .reduce(BigDecimal.ZERO, BigDecimal::add);
+        BigDecimal total = userRepository.sumAllBalances();
+        return total != null ? total : BigDecimal.ZERO;
     }
 
     /**
-     * Dispatches an OTP via the FastAPI microservice with pre-flight check and offline resilience.
-     * Returns the generated 6-digit OTP string.
+     * Dispatches an OTP via the authenticated FastAPI microservice.
      */
     public String sendOtp(String email) {
-        return (String) sendOtpDetailed(email).get("otp");
+        Object otp = sendOtpDetailed(email).get("otp");
+        return otp != null ? otp.toString() : "";
     }
 
     /**
-     * Dispatches an OTP and returns detailed delivery metadata (e.g. whether live SMTP email was sent).
+     * Dispatches an OTP and returns delivery metadata.
+     * Never exposes the OTP value or logs it in plaintext unless explicit demo mode is enabled.
      */
     public Map<String, Object> sendOtpDetailed(String email) {
-        if (userRepository.existsByEmail(email)) {
-            throw new IllegalArgumentException("This email address is already registered. Please sign in instead.");
+        String cleanEmail = normalizeEmail(email);
+        if (cleanEmail.isEmpty() || !cleanEmail.contains("@")) {
+            throw new IllegalArgumentException("Please provide a valid email address for OTP verification.");
+        }
+        if (userRepository.existsByEmailIgnoreCase(cleanEmail)) {
+            throw new IllegalArgumentException("If this email is eligible, a verification code has been dispatched.");
         }
         try {
-            Map<String, String> request = new HashMap<>();
-            request.put("email", email);
-            Map<?, ?> response = restTemplate.postForObject(resolveOtpBaseUrl() + "/generate", request, Map.class);
+            Map<String, String> payload = new HashMap<>();
+            payload.put("email", cleanEmail);
+            Map<?, ?> response = restTemplate.postForObject(
+                    resolveOtpBaseUrl() + "/generate",
+                    buildOtpRequestEntity(payload),
+                    Map.class
+            );
+
             Map<String, Object> result = new HashMap<>();
-            String otp = (response != null && response.get("otp") != null) ? response.get("otp").toString() : "";
             boolean emailSent = (response != null && Boolean.TRUE.equals(response.get("email_sent")));
-            String message = (response != null && response.get("message") != null) ? response.get("message").toString() : "OTP generated";
+            String message = emailSent
+                    ? "Verification code dispatched! Please check your email inbox."
+                    : "Verification code dispatched! Check your configured delivery channel.";
 
-            System.out.println("\n==================================================");
-            System.out.println(" [GENBANK AUTH PIPELINE] OTP for " + email + ": " + otp + " (Live Email Dispatched: " + emailSent + ")");
-            System.out.println("==================================================\n");
+            if (otpDemoMode && !emailSent && response != null && response.get("otp") != null) {
+                result.put("otp", response.get("otp").toString());
+            }
 
-            result.put("otp", otp);
             result.put("emailSent", emailSent);
+            result.put("demoMode", otpDemoMode && !emailSent);
             result.put("message", message);
+            log.info("OTP request processed (emailSent={})", emailSent);
             return result;
         } catch (RestClientResponseException e) {
             if (e.getStatusCode().value() == 429) {
@@ -257,23 +285,33 @@ public class BankingService {
             if (e.getStatusCode().value() == 422) {
                 throw new IllegalArgumentException("Please provide a valid email address for OTP verification.", e);
             }
-            throw new IllegalArgumentException("OTP request rejected by authentication service (" + e.getStatusCode().value() + ").", e);
+            log.warn("OTP microservice rejected request with HTTP {}", e.getStatusCode().value());
+            throw new IllegalArgumentException("Unable to dispatch verification code at this time. Please try again later.", e);
         } catch (RestClientException e) {
-            throw new IllegalStateException("OTP microservice is unreachable. Please ensure the Python service is running on port 8000.", e);
+            log.error("OTP microservice connectivity failure", e);
+            throw new IllegalStateException("Verification service is temporarily unavailable. Please try again later.", e);
         } catch (Exception e) {
-            throw new RuntimeException("Failed to dispatch OTP: " + e.getMessage(), e);
+            log.error("Unexpected error during OTP dispatch", e);
+            throw new IllegalStateException("Unable to dispatch verification code at this time. Please try again later.", e);
         }
     }
 
     /**
-     * Verifies an OTP against the FastAPI microservice.
+     * Verifies an OTP against the authenticated FastAPI microservice.
      */
     public boolean verifyOtp(String email, String otp) {
+        if (email == null || otp == null || !otp.trim().matches("\\d{6}")) {
+            return false;
+        }
         try {
-            Map<String, String> request = new HashMap<>();
-            request.put("email", email);
-            request.put("otp", otp);
-            restTemplate.postForObject(resolveOtpBaseUrl() + "/verify", request, Map.class);
+            Map<String, String> payload = new HashMap<>();
+            payload.put("email", normalizeEmail(email));
+            payload.put("otp", otp.trim());
+            restTemplate.postForObject(
+                    resolveOtpBaseUrl() + "/verify",
+                    buildOtpRequestEntity(payload),
+                    Map.class
+            );
             return true;
         } catch (Exception e) {
             return false;
@@ -290,15 +328,27 @@ public class BankingService {
 
     /**
      * Executes a funds transfer between accounts:
+     * - Enforces min/max/2-decimal precision
      * - Enforces ACTIVE status on sender and beneficiary
      * - Prevents self-transfers and overdrafts
-     * - Creates dual passbook ledger transactions (DEBIT & CREDIT)
+     * - Uses deterministic save order to reduce deadlock risk
+     * - Records dual passbook ledger transactions (DEBIT & CREDIT)
      */
     @Transactional
     public String transferMoney(Long senderId, String targetAccount, String ifscCode, BigDecimal amount) {
         if (amount == null || amount.compareTo(BigDecimal.ONE) < 0) {
             return "Invalid transfer amount. Minimum transfer is ₹1.00.";
         }
+        if (amount.scale() > 2) {
+            return "Invalid transfer amount. Maximum 2 decimal places are allowed.";
+        }
+        if (amount.compareTo(MAX_SINGLE_TRANSFER) > 0) {
+            return "Transfer rejected: Maximum single transfer amount is ₹1,00,000.00.";
+        }
+
+        BigDecimal normalizedAmount = amount.setScale(2, java.math.RoundingMode.UNNECESSARY);
+        String cleanAccount = targetAccount == null ? "" : targetAccount.trim().toUpperCase(Locale.ROOT);
+        String cleanIfsc = ifscCode == null ? "" : ifscCode.trim().toUpperCase(Locale.ROOT);
 
         User sender = userRepository.findById(senderId)
                 .orElseThrow(() -> new RuntimeException("Sender account not found."));
@@ -307,16 +357,14 @@ public class BankingService {
             return "Transfer rejected: Your account is currently " + sender.getStatus() + ". Please contact branch support.";
         }
 
-        if (sender.getBalance().compareTo(amount) < 0) {
+        if (sender.getBalance().compareTo(normalizedAmount) < 0) {
             return "Insufficient funds. Available balance: ₹" + sender.getBalance();
         }
 
-        Optional<User> beneficiaryOpt = userRepository.findByAccountNumberAndIfscCode(targetAccount, ifscCode);
+        Optional<User> beneficiaryOpt = userRepository.findByAccountNumberAndIfscCode(cleanAccount, cleanIfsc);
         if (beneficiaryOpt.isEmpty()) {
-            if (userRepository.findByAccountNumber(targetAccount).isPresent()) {
-                return "The IFSC code provided does not match the beneficiary account.";
-            }
-            return "Beneficiary account not found. Please verify the account number and IFSC code.";
+            // Generic message to prevent account-number / IFSC enumeration
+            return "Unable to verify beneficiary details. Please check the account number and IFSC code.";
         }
 
         User beneficiary = beneficiaryOpt.get();
@@ -326,17 +374,23 @@ public class BankingService {
         }
 
         if (beneficiary.getStatus() != AccountStatus.ACTIVE) {
-            return "Transfer rejected: Beneficiary account is currently " + beneficiary.getStatus() + " and cannot receive funds.";
+            return "Transfer rejected: Beneficiary account cannot receive funds at this time.";
         }
 
         // Apply ledger adjustments
-        sender.setBalance(sender.getBalance().subtract(amount));
-        beneficiary.setBalance(beneficiary.getBalance().add(amount));
+        sender.setBalance(sender.getBalance().subtract(normalizedAmount));
+        beneficiary.setBalance(beneficiary.getBalance().add(normalizedAmount));
 
-        userRepository.save(sender);
-        userRepository.save(beneficiary);
+        // Deterministic persistence order to minimize deadlocks during bidirectional transfers
+        if (sender.getId() < beneficiary.getId()) {
+            userRepository.save(sender);
+            userRepository.save(beneficiary);
+        } else {
+            userRepository.save(beneficiary);
+            userRepository.save(sender);
+        }
 
-        // Record persistent clearing transactions
+        // Record persistent double-entry clearing transactions
         String refId = generateReferenceId("TXN");
 
         Transaction debitTx = new Transaction(
@@ -346,7 +400,7 @@ public class BankingService {
                 beneficiary.getAccountNumber(),
                 beneficiary.getFullName(),
                 TransactionType.DEBIT,
-                amount,
+                normalizedAmount,
                 sender.getBalance(),
                 "Fund Transfer to " + beneficiary.getFullName() + " (" + beneficiary.getAccountNumber() + ")"
         );
@@ -359,13 +413,13 @@ public class BankingService {
                 sender.getAccountNumber(),
                 sender.getFullName(),
                 TransactionType.CREDIT,
-                amount,
+                normalizedAmount,
                 beneficiary.getBalance(),
                 "Fund Transfer from " + sender.getFullName() + " (" + sender.getAccountNumber() + ")"
         );
         transactionRepository.save(creditTx);
 
-        return "SUCCESS: ₹" + amount + " transferred to " + beneficiary.getFullName() + " (Ref: " + refId + ").";
+        return "SUCCESS: ₹" + normalizedAmount + " transferred to " + beneficiary.getFullName() + " (Ref: " + refId + ").";
     }
 
     /**
@@ -374,9 +428,10 @@ public class BankingService {
     @Transactional
     public void updateAccountStatus(Long userId, AccountStatus status) {
         User user = userRepository.findById(userId)
-                .orElseThrow(() -> new RuntimeException("Account not found."));
+                .orElseThrow(() -> new IllegalArgumentException("Account not found."));
         user.setStatus(status);
         userRepository.save(user);
+        log.info("CBS admin updated account ID {} status to {}", userId, status);
     }
 
     /**
@@ -396,11 +451,11 @@ public class BankingService {
     }
 
     /**
-     * Helper to create standard clearing reference IDs (e.g., TXN20260926123456).
+     * Helper to create collision-resistant clearing reference IDs using CSPRNG.
      */
     private String generateReferenceId(String prefix) {
         String timestamp = LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyyMMddHHmmss"));
-        int randomSuffix = 1000 + new Random().nextInt(9000);
-        return prefix + timestamp + randomSuffix;
+        String entropy = UUID.randomUUID().toString().replace("-", "").substring(0, 8).toUpperCase(Locale.ROOT);
+        return prefix + timestamp + entropy;
     }
 }

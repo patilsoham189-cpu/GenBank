@@ -26,12 +26,14 @@ public class User {
 	private String ifscCode;
 
 	@NotBlank(message = "Full name is required")
-	@Column(nullable = false)
+	@jakarta.validation.constraints.Size(min = 2, max = 100, message = "Full name must be between 2 and 100 characters")
+	@Column(nullable = false, length = 100)
 	private String fullName;
 
 	@NotBlank(message = "Email is required")
 	@Email(message = "Invalid email format")
-	@Column(unique = true, nullable = false)
+	@jakarta.validation.constraints.Size(max = 150, message = "Email must not exceed 150 characters")
+	@Column(unique = true, nullable = false, length = 150)
 	private String email;
 
 	@NotBlank(message = "Phone number is required")

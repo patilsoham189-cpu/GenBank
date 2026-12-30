@@ -16,7 +16,7 @@
         .cbs-header { background-color: var(--slate-grey); color: var(--white); padding: 15px 40px; display: flex; justify-content: space-between; align-items: center; border-bottom: 4px solid var(--steel-blue); }
         .cbs-title { font-weight: 800; font-size: 18px; letter-spacing: 1px; display: flex; align-items: center; gap: 12px; }
         .status-pulse { width: 10px; height: 10px; background-color: #28a745; border-radius: 50%; display: inline-block; box-shadow: 0 0 8px #28a745; }
-        .btn-exit { color: #fff; text-decoration: none; padding: 6px 15px; border: 1px solid #dc3545; background-color: #dc3545; font-size: 13px; font-weight: bold; border-radius: 4px; }
+        .btn-exit { color: #fff; text-decoration: none; padding: 6px 15px; border: 1px solid #dc3545; background-color: #dc3545; font-size: 13px; font-weight: bold; border-radius: 4px; cursor: pointer; }
         .dashboard-layout { max-width: 1350px; margin: 30px auto; padding: 0 20px; display: flex; flex-direction: column; gap: 25px; }
         .metrics-bar { display: grid; grid-template-columns: repeat(4, 1fr); gap: 20px; }
         .metric-tile { background: var(--white); padding: 20px; border-radius: 6px; border: 1px solid #ced4da; }
@@ -48,12 +48,15 @@
     </div>
     <div style="display: flex; align-items: center; gap: 20px;">
         <span style="font-size:13px; font-weight:bold;">Operator: <span th:text="${admin.username}" style="color:var(--saffron);">ADMIN</span></span>
-        <a th:href="@{/logout}" class="btn-exit">Terminate Session</a>
+        <form th:action="@{/logout}" method="post" style="display:inline;">
+            <button type="submit" class="btn-exit">Terminate Session</button>
+        </form>
     </div>
 </div>
 
 <div class="dashboard-layout">
     <div th:if="${message}" class="alert alert-success" th:text="${message}"></div>
+    <div th:if="${error}" class="alert" style="background:#f8d7da; color:#721c24; border-left:4px solid #dc3545;" th:text="${error}"></div>
 
     <div class="metrics-bar">
         <div class="metric-tile">

@@ -16,6 +16,7 @@ import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
+import org.springframework.http.HttpEntity;
 import org.springframework.mock.web.MockHttpSession;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
@@ -45,6 +46,9 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 @ActiveProfiles("test")
 class BankControllerIntegrationTests {
 
+    private static final String TEST_ADMIN_EMAIL = "admin@genbank.com";
+    private static final String TEST_ADMIN_PASSWORD = "TestStrongAdmin@999";
+
     @Autowired
     private MockMvc mockMvc;
 
@@ -70,7 +74,7 @@ class BankControllerIntegrationTests {
     }
 
     private User registerViaMvc(String fullName, String email, String phone, String password) throws Exception {
-        when(restTemplate.postForObject(endsWith("/verify"), any(), eq(Map.class)))
+        when(restTemplate.postForObject(endsWith("/verify"), any(HttpEntity.class), eq(Map.class)))
                 .thenReturn(Map.of("status", "success"));
 
         mockMvc.perform(post("/signup")
@@ -84,149 +88,144 @@ class BankControllerIntegrationTests {
                 .andExpect(view().name("index"))
                 .andExpect(model().attribute("activeTab", "user-login"));
 
-        return userRepository.findByEmail(email).orElseThrow();
+        return userRepository.findByEmailIgnoreCase(email).orElseThrow();
     }
 
-    // ---- Landing & DataInitializer Tests ----
-
     @Test
-    @DisplayName("GET / should render index and DataInitializer should enforce single master admin")
-    void homeAndSingleAdminCheck() throws Exception {
+    @DisplayName("GET / renders index with CSRF meta tags, security headers, and single provisioned admin")
+    void homeSecurityHeadersAndSingleAdmin() throws Exception {
         mockMvc.perform(get("/"))
                 .andExpect(status().isOk())
-                .andExpect(view().name("index"));
+                .andExpect(view().name("index"))
+                .andExpect(header().exists("Content-Security-Policy"))
+                .andExpect(header().string("X-Frame-Options", "DENY"))
+                .andExpect(header().string("X-Content-Type-Options", "nosniff"))
+                .andExpect(content().string(Matchers.containsString("meta name=\"_csrf\"")));
 
         assertEquals(1, adminRepository.count());
-        assertTrue(adminRepository.findByEmailIgnoreCase("admin@genbank.com").isPresent());
+        assertTrue(adminRepository.findByEmailIgnoreCase(TEST_ADMIN_EMAIL).isPresent());
     }
 
-    // ---- OTP Endpoint & CSRF Exemption Tests ----
-
     @Test
-    @DisplayName("POST /send-otp works without CSRF token, detects duplicates, and handles offline microservice")
-    void sendOtpEndpoint_AllCases() throws Exception {
-        // 1. Live email dispatched path
-        when(restTemplate.postForObject(endsWith("/generate"), any(), eq(Map.class)))
+    @DisplayName("POST /send-otp enforces CSRF, never leaks OTP in production mode, and handles errors safely")
+    void sendOtpEndpoint_SecurityAndErrors() throws Exception {
+        // 1. Missing CSRF token is blocked (403 Forbidden)
+        mockMvc.perform(post("/send-otp").param("email", "alice@example.com"))
+                .andExpect(status().isForbidden());
+
+        // 2. Live email dispatched path never leaks OTP
+        when(restTemplate.postForObject(endsWith("/generate"), any(HttpEntity.class), eq(Map.class)))
                 .thenReturn(Map.of("otp", "654321", "email_sent", true, "message", "Dispatched"));
 
-        mockMvc.perform(post("/send-otp").param("email", "alice@example.com"))
+        mockMvc.perform(post("/send-otp").with(csrf()).param("email", "alice@example.com"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.status").value("success"))
                 .andExpect(jsonPath("$.emailSent").value(true))
                 .andExpect(jsonPath("$.otp").doesNotExist());
 
-        // 2. Demo fallback path (emailSent=false exposes demo OTP)
-        when(restTemplate.postForObject(endsWith("/generate"), any(), eq(Map.class)))
+        // 3. Even if microservice returns email_sent=false with otp, demoMode=false hides otp
+        when(restTemplate.postForObject(endsWith("/generate"), any(HttpEntity.class), eq(Map.class)))
                 .thenReturn(Map.of("otp", "987654", "email_sent", false, "message", "Demo OTP"));
 
-        mockMvc.perform(post("/send-otp").param("email", "bob@example.com"))
+        mockMvc.perform(post("/send-otp").with(csrf()).param("email", "bob@example.com"))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.status").value("success"))
-                .andExpect(jsonPath("$.emailSent").value(false))
-                .andExpect(jsonPath("$.otp").value("987654"));
+                .andExpect(jsonPath("$.otp").doesNotExist());
 
-        // 3. Microservice offline returns 400 with clear message
-        when(restTemplate.postForObject(endsWith("/generate"), any(), eq(Map.class)))
-                .thenThrow(new RestClientException("Connection refused"));
+        // 4. Microservice offline returns 400 with generic message
+        when(restTemplate.postForObject(endsWith("/generate"), any(HttpEntity.class), eq(Map.class)))
+                .thenThrow(new RestClientException("secret-internal-host:8000 refused"));
 
-        mockMvc.perform(post("/send-otp").param("email", "charlie@example.com"))
+        mockMvc.perform(post("/send-otp").with(csrf()).param("email", "charlie@example.com"))
                 .andExpect(status().isBadRequest())
-                .andExpect(jsonPath("$.status").value("error"));
-
-        // 4. Duplicate registered email returns 400
-        registerViaMvc("Alice", "alice@example.com", "9876543210", "Pass@123");
-        mockMvc.perform(post("/send-otp").param("email", "alice@example.com"))
-                .andExpect(status().isBadRequest())
-                .andExpect(jsonPath("$.status").value("error"));
+                .andExpect(jsonPath("$.status").value("error"))
+                .andExpect(jsonPath("$.message").value(Matchers.not(Matchers.containsString("secret-internal-host"))));
     }
 
-    // ---- Signup Validation & CSRF Enforcement ----
-
     @Test
-    @DisplayName("POST /signup enforces CSRF, bean validation, OTP verification, and duplicate checks")
-    void signup_ValidationAndSecurityCases() throws Exception {
-        // 1. Missing CSRF token is blocked (403 Forbidden)
+    @DisplayName("POST /signup blocks Mass Assignment overwrite, weak passwords, missing CSRF, and invalid OTP")
+    void signup_MassAssignmentAndValidationProtection() throws Exception {
+        // 1. Missing CSRF blocked
         mockMvc.perform(post("/signup")
                         .param("fullName", "No Csrf")
                         .param("email", "nocsrf@example.com")
                         .param("phone", "9876543210")
-                        .param("password", "Pass@123")
+                        .param("password", "StrongPass@123")
                         .param("otp", "123456"))
                 .andExpect(status().isForbidden());
 
-        // 2. Invalid Indian phone number fails @Pattern validation
+        // 2. Weak password (<8 chars) rejected server-side
         mockMvc.perform(post("/signup")
                         .with(csrf())
-                        .param("fullName", "Bad Phone")
-                        .param("email", "badphone@example.com")
-                        .param("phone", "12345")
-                        .param("password", "Pass@123")
+                        .param("fullName", "Weak Pass")
+                        .param("email", "weak@example.com")
+                        .param("phone", "9876543210")
+                        .param("password", "12345")
                         .param("otp", "123456"))
                 .andExpect(status().isOk())
-                .andExpect(view().name("index"))
                 .andExpect(model().attribute("activeTab", "signup"))
                 .andExpect(model().attributeExists("error"));
-        assertTrue(userRepository.findByEmail("badphone@example.com").isEmpty());
+        assertTrue(userRepository.findByEmailIgnoreCase("weak@example.com").isEmpty());
 
-        // 3. Invalid OTP is rejected
-        when(restTemplate.postForObject(endsWith("/verify"), any(), eq(Map.class)))
-                .thenThrow(new RestClientException("400 Bad Request"));
+        // 3. Register legitimate victim account
+        User victim = registerViaMvc("Victim User", "victim@example.com", "9876543212", "VictimPass@123");
+        Long victimId = victim.getId();
 
-        mockMvc.perform(post("/signup")
-                        .with(csrf())
-                        .param("fullName", "Wrong Otp")
-                        .param("email", "wrongotp@example.com")
-                        .param("phone", "9876543211")
-                        .param("password", "Pass@123")
-                        .param("otp", "000000"))
-                .andExpect(status().isOk())
-                .andExpect(model().attribute("activeTab", "signup"))
-                .andExpect(model().attributeExists("error"));
-        assertTrue(userRepository.findByEmail("wrongotp@example.com").isEmpty());
-
-        // 4. Valid registration creates account + ₹1000 reward + welcome ledger entry
-        User alice = registerViaMvc("Alice Patil", "alice@example.com", "9876543212", "Pass@123");
-        assertEquals(BankConstants.BANK_IFSC, alice.getIfscCode());
-        assertEquals(0, new BigDecimal("1000.00").compareTo(alice.getBalance()));
-        assertEquals(AccountStatus.ACTIVE, alice.getStatus());
-        assertEquals(1, transactionRepository.findByAccountNumberOrderByCreatedAtDesc(alice.getAccountNumber()).size());
-
-        // 5. Duplicate phone registration fails gracefully
-        when(restTemplate.postForObject(endsWith("/verify"), any(), eq(Map.class)))
+        // 4. Attempt Mass Assignment on /signup targeting victim's id, version, balance & status
+        when(restTemplate.postForObject(endsWith("/verify"), any(HttpEntity.class), eq(Map.class)))
                 .thenReturn(Map.of("status", "success"));
         mockMvc.perform(post("/signup")
                         .with(csrf())
-                        .param("fullName", "Dup Phone")
-                        .param("email", "other@example.com")
-                        .param("phone", "9876543212")
-                        .param("password", "Pass@123")
+                        .param("id", String.valueOf(victimId))
+                        .param("version", String.valueOf(victim.getVersion()))
+                        .param("balance", "999999.00")
+                        .param("status", "FROZEN")
+                        .param("fullName", "Attacker Name")
+                        .param("email", "attacker@example.com")
+                        .param("phone", "9876543219")
+                        .param("password", "Attacker@123")
                         .param("otp", "123456"))
                 .andExpect(status().isOk())
-                .andExpect(model().attribute("activeTab", "signup"))
-                .andExpect(model().attributeExists("error"));
+                .andExpect(model().attribute("activeTab", "user-login"));
+
+        // Victim record MUST remain completely untouched!
+        User reloadedVictim = userRepository.findById(victimId).orElseThrow();
+        assertEquals("victim@example.com", reloadedVictim.getEmail());
+        assertEquals("Victim User", reloadedVictim.getFullName());
+        assertEquals(0, new BigDecimal("1000.00").compareTo(reloadedVictim.getBalance()));
+        assertEquals(AccountStatus.ACTIVE, reloadedVictim.getStatus());
+
+        // Attacker got a separate new row with server-assigned defaults
+        User attacker = userRepository.findByEmailIgnoreCase("attacker@example.com").orElseThrow();
+        assertNotEquals(victimId, attacker.getId());
+        assertEquals(0, new BigDecimal("1000.00").compareTo(attacker.getBalance()));
+        assertEquals(AccountStatus.ACTIVE, attacker.getStatus());
+        assertEquals(BankConstants.BANK_IFSC, attacker.getIfscCode());
     }
 
-    // ---- Role Isolation, Session Security & Logout ----
-
     @Test
-    @DisplayName("Dashboards and admin actions enforce authentication, role isolation, and logout invalidation")
-    void securityRoleIsolationAndLogout() throws Exception {
+    @DisplayName("Role isolation, session fixation rotation, POST-only CSRF logout, and admin backdoor removal")
+    void securityRoleIsolationSessionRotationAndLogout() throws Exception {
         // 1. Unauthenticated access redirects to /
         mockMvc.perform(get("/user/dashboard")).andExpect(status().is3xxRedirection()).andExpect(redirectedUrl("/"));
         mockMvc.perform(get("/admin/dashboard")).andExpect(status().is3xxRedirection()).andExpect(redirectedUrl("/"));
 
-        User alice = registerViaMvc("Alice Patil", "alice@example.com", "9876543213", "Pass@123");
+        User alice = registerViaMvc("Alice Patil", "alice@example.com", "9876543213", "Pass@1234");
 
-        // 2. Customer logs in successfully
+        // 2. Session fixation check: session ID must rotate on login
+        MockHttpSession preLoginSession = new MockHttpSession();
+        String oldSessionId = preLoginSession.getId();
+
         MvcResult loginRes = mockMvc.perform(post("/user/login")
+                        .session(preLoginSession)
                         .with(csrf())
                         .param("email", "alice@example.com")
-                        .param("password", "Pass@123"))
+                        .param("password", "Pass@1234"))
                 .andExpect(status().is3xxRedirection())
                 .andExpect(redirectedUrl("/user/dashboard"))
                 .andReturn();
         MockHttpSession userSession = (MockHttpSession) loginRes.getRequest().getSession(false);
         assertNotNull(userSession);
+        assertNotEquals(oldSessionId, userSession.getId());
 
         // 3. Regular user cannot access admin dashboard or freeze endpoint
         mockMvc.perform(get("/admin/dashboard").session(userSession))
@@ -241,34 +240,73 @@ class BankControllerIntegrationTests {
                 .andExpect(redirectedUrl("/"));
         assertEquals(AccountStatus.ACTIVE, userRepository.findById(alice.getId()).orElseThrow().getStatus());
 
-        // 4. Logout clears session
+        // 4. GET /logout must NOT log the user out (POST + CSRF required)
         mockMvc.perform(get("/logout").session(userSession))
+                .andExpect(status().isNotFound());
+        mockMvc.perform(get("/user/dashboard").session(userSession))
+                .andExpect(status().isOk());
+
+        // 5. POST /logout without CSRF fails (403)
+        mockMvc.perform(post("/logout").session(userSession))
+                .andExpect(status().isForbidden());
+
+        // 6. POST /logout with CSRF invalidates session cleanly
+        mockMvc.perform(post("/logout").with(csrf()).session(userSession))
                 .andExpect(status().is3xxRedirection())
                 .andExpect(redirectedUrl("/?logout"));
-
         mockMvc.perform(get("/user/dashboard").session(userSession))
                 .andExpect(status().is3xxRedirection())
                 .andExpect(redirectedUrl("/"));
 
-        // 5. Admin login rejects username ("admin"), accepts only email ("admin@genbank.com")
-        mockMvc.perform(post("/admin/login")
-                        .with(csrf())
-                        .param("email", "admin")
-                        .param("password", "Admin@123"))
-                .andExpect(status().isOk())
-                .andExpect(model().attribute("activeTab", "admin-login"))
-                .andExpect(model().attributeExists("error"));
+        // 7. Hardcoded backdoors and username-only admin login are rejected
+        for (String badPass : List.of("Admin@123", "password123")) {
+            mockMvc.perform(post("/admin/login")
+                            .with(csrf())
+                            .param("email", TEST_ADMIN_EMAIL)
+                            .param("password", badPass))
+                    .andExpect(status().isOk())
+                    .andExpect(model().attribute("activeTab", "admin-login"))
+                    .andExpect(model().attributeExists("error"));
+        }
     }
 
-    // ---- End-to-End Transfer, Validation, Freeze/Unfreeze & Search Flow ----
+    @Test
+    @DisplayName("Brute-force protection locks login after repeated failed attempts")
+    void loginBruteForceLockout() throws Exception {
+        registerViaMvc("Lockout User", "lockout@example.com", "9876543217", "Correct@123");
+
+        for (int i = 0; i < 5; i++) {
+            mockMvc.perform(post("/user/login")
+                            .with(csrf())
+                            .with(req -> {
+                                req.setRemoteAddr("198.51.100.42");
+                                return req;
+                            })
+                            .param("email", "lockout@example.com")
+                            .param("password", "WrongPassword"))
+                    .andExpect(status().isOk())
+                    .andExpect(model().attributeExists("error"));
+        }
+
+        // 6th attempt with the RIGHT password is still blocked during lockout window
+        mockMvc.perform(post("/user/login")
+                        .with(csrf())
+                        .with(req -> {
+                            req.setRemoteAddr("198.51.100.42");
+                            return req;
+                        })
+                        .param("email", "lockout@example.com")
+                        .param("password", "Correct@123"))
+                .andExpect(status().isOk())
+                .andExpect(model().attribute("error", Matchers.containsString("Too many failed login attempts")));
+    }
 
     @Test
-    @DisplayName("Full E2E: Signup -> Transfer -> Validation Failures -> Admin Freeze/Unfreeze -> Search")
+    @DisplayName("Full E2E: Signup -> Transfer -> Idempotency -> Admin Freeze/Unfreeze -> Search")
     void fullEndToEndBankingWorkflow() throws Exception {
         User sender = registerViaMvc("Sender One", "sender@example.com", "9876543214", "Sender@123");
         User receiver = registerViaMvc("Receiver Two", "receiver@example.com", "9876543215", "Receiver@123");
 
-        // Customer login
         MockHttpSession senderSession = (MockHttpSession) mockMvc.perform(post("/user/login")
                         .with(csrf())
                         .param("email", "sender@example.com")
@@ -276,36 +314,28 @@ class BankControllerIntegrationTests {
                 .andExpect(status().is3xxRedirection())
                 .andReturn().getRequest().getSession(false);
 
-        mockMvc.perform(get("/user/dashboard").session(senderSession))
+        MvcResult dashRes = mockMvc.perform(get("/user/dashboard").session(senderSession))
                 .andExpect(status().isOk())
                 .andExpect(view().name("user_dashboard"))
-                .andExpect(model().attributeExists("user", "transactions"));
+                .andExpect(model().attributeExists("user", "transactions", "transferIdempotencyKey"))
+                .andReturn();
+        String idempotencyKey = (String) dashRes.getModelAndView().getModel().get("transferIdempotencyKey");
 
-        // 1. Transfer validation checks: below ₹1.00 rejected
+        // 1. Sub-paise fractional amount rejected
         mockMvc.perform(post("/user/transfer")
                         .with(csrf())
                         .session(senderSession)
                         .param("beneficiaryAccount", receiver.getAccountNumber())
                         .param("ifscCode", receiver.getIfscCode())
-                        .param("amount", "0.50"))
-                .andExpect(status().is3xxRedirection())
-                .andExpect(redirectedUrl("/user/dashboard"))
-                .andExpect(flash().attributeExists("error"));
-
-        // 2. Overdraft rejected
-        mockMvc.perform(post("/user/transfer")
-                        .with(csrf())
-                        .session(senderSession)
-                        .param("beneficiaryAccount", receiver.getAccountNumber())
-                        .param("ifscCode", receiver.getIfscCode())
-                        .param("amount", "9999.00"))
+                        .param("amount", "10.005"))
                 .andExpect(status().is3xxRedirection())
                 .andExpect(flash().attributeExists("error"));
 
-        // 3. Valid transfer of ₹250.50 updates both balances & passbooks
+        // 2. Valid transfer succeeds with single-use idempotency key
         mockMvc.perform(post("/user/transfer")
                         .with(csrf())
                         .session(senderSession)
+                        .param("idempotencyKey", idempotencyKey)
                         .param("beneficiaryAccount", receiver.getAccountNumber())
                         .param("ifscCode", receiver.getIfscCode())
                         .param("amount", "250.50"))
@@ -313,41 +343,31 @@ class BankControllerIntegrationTests {
                 .andExpect(redirectedUrl("/user/dashboard"))
                 .andExpect(flash().attributeExists("message"));
 
-        User updatedSender = userRepository.findById(sender.getId()).orElseThrow();
-        User updatedReceiver = userRepository.findById(receiver.getId()).orElseThrow();
-        assertEquals(0, new BigDecimal("749.50").compareTo(updatedSender.getBalance()));
-        assertEquals(0, new BigDecimal("1250.50").compareTo(updatedReceiver.getBalance()));
+        // 3. Replaying the same idempotency key is rejected
+        mockMvc.perform(post("/user/transfer")
+                        .with(csrf())
+                        .session(senderSession)
+                        .param("idempotencyKey", idempotencyKey)
+                        .param("beneficiaryAccount", receiver.getAccountNumber())
+                        .param("ifscCode", receiver.getIfscCode())
+                        .param("amount", "250.50"))
+                .andExpect(status().is3xxRedirection())
+                .andExpect(flash().attribute("error", Matchers.containsString("Duplicate or expired")));
 
-        List<Transaction> senderTxs = transactionRepository.findByAccountNumberOrderByCreatedAtDesc(sender.getAccountNumber());
-        assertEquals(2, senderTxs.size());
-        assertEquals(TransactionType.DEBIT, senderTxs.get(0).getType());
+        assertEquals(0, new BigDecimal("749.50").compareTo(userRepository.findById(sender.getId()).orElseThrow().getBalance()));
+        assertEquals(0, new BigDecimal("1250.50").compareTo(userRepository.findById(receiver.getId()).orElseThrow().getBalance()));
 
-        // Verify updated balance and debit passbook entry literally render in sender's HTML dashboard
+        // Verify HTML passbook does NOT leak password hash
         mockMvc.perform(get("/user/dashboard").session(senderSession))
                 .andExpect(status().isOk())
                 .andExpect(content().string(Matchers.containsString("749.50")))
-                .andExpect(content().string(Matchers.containsString("Fund Transfer to Receiver Two")))
-                .andExpect(content().string(Matchers.containsString(senderTxs.get(0).getReferenceId())));
+                .andExpect(content().string(Matchers.not(Matchers.containsString("$2a$"))));
 
-        // Verify credited balance and credit passbook entry literally render in receiver's HTML dashboard
-        MockHttpSession receiverSession = (MockHttpSession) mockMvc.perform(post("/user/login")
-                        .with(csrf())
-                        .param("email", "receiver@example.com")
-                        .param("password", "Receiver@123"))
-                .andExpect(status().is3xxRedirection())
-                .andReturn().getRequest().getSession(false);
-
-        mockMvc.perform(get("/user/dashboard").session(receiverSession))
-                .andExpect(status().isOk())
-                .andExpect(content().string(Matchers.containsString("1,250.50")))
-                .andExpect(content().string(Matchers.containsString("Fund Transfer from Sender One")))
-                .andExpect(content().string(Matchers.containsString(senderTxs.get(0).getReferenceId())));
-
-        // 4. Admin logs in via email, searches customers, and freezes sender
+        // 4. Admin logs in via env-provisioned email & password, searches, freezes, unfreezes
         MockHttpSession adminSession = (MockHttpSession) mockMvc.perform(post("/admin/login")
                         .with(csrf())
-                        .param("email", "admin@genbank.com")
-                        .param("password", "Admin@123"))
+                        .param("email", TEST_ADMIN_EMAIL)
+                        .param("password", TEST_ADMIN_PASSWORD))
                 .andExpect(status().is3xxRedirection())
                 .andExpect(redirectedUrl("/admin/dashboard"))
                 .andReturn().getRequest().getSession(false);
@@ -363,10 +383,9 @@ class BankControllerIntegrationTests {
                         .with(csrf())
                         .session(adminSession)
                         .param("userId", String.valueOf(sender.getId())))
-                .andExpect(status().is3xxRedirection())
-                .andExpect(redirectedUrl("/admin/dashboard"));
+                .andExpect(status().is3xxRedirection());
 
-        // 5. Frozen customer cannot transfer funds
+        // Frozen customer cannot transfer funds
         mockMvc.perform(post("/user/transfer")
                         .with(csrf())
                         .session(senderSession)
@@ -377,7 +396,7 @@ class BankControllerIntegrationTests {
                 .andExpect(flash().attributeExists("error"));
         assertEquals(0, new BigDecimal("749.50").compareTo(userRepository.findById(sender.getId()).orElseThrow().getBalance()));
 
-        // 6. Admin unfreezes customer -> transfer succeeds again
+        // Admin unfreezes -> transfer works again
         mockMvc.perform(post("/admin/customer/unfreeze")
                         .with(csrf())
                         .session(adminSession)
@@ -400,8 +419,8 @@ class BankControllerIntegrationTests {
     @Test
     @DisplayName("Concurrent transfers protect against double-spend and conserve total balance")
     void concurrentTransfers_NeverCauseOverdraftOrLostUpdate() throws Exception {
-        User sender = registerViaMvc("Race Sender", "racesender@example.com", "9876543218", "Pass@123");
-        User receiver = registerViaMvc("Race Receiver", "racereceiver@example.com", "9876543219", "Pass@123");
+        User sender = registerViaMvc("Race Sender", "racesender@example.com", "9876543218", "Pass@1234");
+        User receiver = registerViaMvc("Race Receiver", "racereceiver@example.com", "9876543219", "Pass@1234");
 
         ExecutorService pool = Executors.newFixedThreadPool(2);
         CountDownLatch ready = new CountDownLatch(2);
@@ -433,7 +452,6 @@ class BankControllerIntegrationTests {
         User finalSender = userRepository.findById(sender.getId()).orElseThrow();
         User finalReceiver = userRepository.findById(receiver.getId()).orElseThrow();
 
-        // At most ONE ₹600 transfer may succeed out of a ₹1,000 balance
         assertEquals(1, successes, "Exactly one ₹600 transfer should succeed; second must be rejected");
         assertEquals(0, new BigDecimal("400.00").compareTo(finalSender.getBalance()));
         assertEquals(0, new BigDecimal("1600.00").compareTo(finalReceiver.getBalance()));

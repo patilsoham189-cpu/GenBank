@@ -3,6 +3,8 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="_csrf" th:content="${_csrf.token}">
+    <meta name="_csrf_header" th:content="${_csrf.headerName}">
     <title>GenBank - Corporate & Retail NetBanking</title>
     <style>
         :root {
@@ -165,7 +167,7 @@
             </div>
             <div class="form-group">
                 <label>Set Secure Login Password</label>
-                <input type="password" name="password" required minlength="8" placeholder="At least 8 characters">
+                <input type="password" name="password" required minlength="8" maxlength="72" placeholder="8 to 72 characters">
             </div>
             
             <div style="background: #f8f9fa; padding: 15px; border-radius: 6px; border: 1px dashed #ced4da; margin-bottom: 20px;">
@@ -178,7 +180,7 @@
                 </div>
                 <div class="form-group" style="margin-bottom: 0;">
                     <label>Enter Verification OTP Code</label>
-                    <input type="text" id="signup-otp" name="otp" required placeholder="------" style="letter-spacing: 5px; text-align: center; font-weight: bold; font-size: 18px;">
+                    <input type="text" id="signup-otp" name="otp" required maxlength="6" pattern="\d{6}" inputmode="numeric" autocomplete="one-time-code" placeholder="------" style="letter-spacing: 5px; text-align: center; font-weight: bold; font-size: 18px;">
                 </div>
             </div>
 
@@ -192,7 +194,7 @@
     Regulated by the Reserve Bank of India (RBI). All deposits are insured up to ₹5 Lakhs under DICGC.
 </footer>
 
-<script>
+<script th:inline="javascript">
     function switchForm(evt, panelId) {
         let formPanels = document.getElementsByClassName("form-panel");
         for (let i = 0; i < formPanels.length; i++) {
@@ -207,8 +209,8 @@
     }
 
     function triggerOtpPipeline(evt) {
-        const targetEmail = document.getElementById("signup-email").value;
-        if(!targetEmail || !targetEmail.includes('@')) {
+        const targetEmail = document.getElementById("signup-email").value.trim();
+        if (!targetEmail || !targetEmail.includes('@')) {
             alert("Error: Please enter a valid email address first to receive your verification code.");
             return;
         }
@@ -219,34 +221,40 @@
             btn.disabled = true;
         }
 
-        fetch('/send-otp?email=' + encodeURIComponent(targetEmail), { method: 'POST' })
+        const csrfTokenMeta = document.querySelector('meta[name="_csrf"]');
+        const csrfHeaderMeta = document.querySelector('meta[name="_csrf_header"]');
+        const headers = {};
+        if (csrfTokenMeta && csrfHeaderMeta) {
+            headers[csrfHeaderMeta.content] = csrfTokenMeta.content;
+        }
+
+        fetch('/send-otp?email=' + encodeURIComponent(targetEmail), {
+            method: 'POST',
+            headers: headers
+        })
         .then(async res => {
             if (btn) {
                 btn.innerText = origText;
                 btn.disabled = false;
             }
             const data = await res.json().catch(() => ({}));
-            if(res.ok) {
-                const banner = document.getElementById("otp-info-banner");
+            const banner = document.getElementById("otp-info-banner");
+            if (res.ok) {
                 if (banner) {
                     banner.style.display = "block";
-                    if (data.emailSent) {
-                        banner.innerHTML = `<span style="font-weight: bold; color: #155724;">📬 Email Dispatched!</span> Verification code sent to your email. OTP: <strong style="letter-spacing: 3px; background: #fff; padding: 2px 8px; border-radius: 4px; border: 1px solid #c3e6cb; color: #004085; font-size: 15px;">${data.otp || ''}</strong> <span style="font-size: 11px; opacity: 0.85;">(Auto-filled below & delivered to inbox)</span>`;
-                        banner.style.background = "#d4edda";
-                        banner.style.borderColor = "#c3e6cb";
-                        banner.style.color = "#155724";
-                    } else if (data.otp) {
-                        banner.innerHTML = `<span style="font-weight: bold; color: #155724;">✅ Verification Code Dispatched!</span> Demo OTP: <strong style="font-size: 15px; letter-spacing: 3px; color: #004085; background: #fff; padding: 2px 8px; border-radius: 4px; border: 1px solid #b8daff;">${data.otp}</strong> <span style="font-size: 11px; opacity: 0.85;">(Auto-filled below & valid 5 mins)</span>`;
-                        banner.style.background = "#d4edda";
-                        banner.style.borderColor = "#c3e6cb";
-                        banner.style.color = "#155724";
-                    }
+                    banner.style.background = "#d4edda";
+                    banner.style.borderColor = "#c3e6cb";
+                    banner.style.color = "#155724";
+                    // Use textContent exclusively to prevent DOM XSS
+                    banner.textContent = data.emailSent
+                        ? "Verification code sent to your email inbox. It expires in 5 minutes."
+                        : (data.otp
+                            ? "Local demo mode OTP: " + data.otp + " (expires in 5 minutes)."
+                            : (data.message || "Verification code dispatched. Please check your inbox."));
                 }
-                const otpInput = document.querySelector("input[name='otp']");
-                if (otpInput && data.otp) {
-                    otpInput.value = data.otp;
-                }
-                alert(data.message || "Verification OTP Dispatched!");
+                alert(data.emailSent
+                    ? "Verification OTP sent to your email inbox."
+                    : (data.message || "Verification OTP dispatched."));
             } else {
                 alert(data.message || "Failed to dispatch OTP. Please verify your details.");
             }
@@ -256,13 +264,12 @@
                 btn.innerText = origText;
                 btn.disabled = false;
             }
-            alert("Connection error: Unable to communicate with the GenBank core service. Please ensure the Python OTP service is running on port 8000.");
+            alert("Connection error: Unable to communicate with the GenBank verification service.");
         });
     }
 
     document.addEventListener("DOMContentLoaded", function() {
-        /*[# th:if="${activeTab}"]*/
-        const activeTab = "/*[[${activeTab}]]*/";
+        const activeTab = /*[[${activeTab}]]*/ null;
         if (activeTab === "admin-login") {
             const tabs = document.querySelectorAll(".tab-btn");
             if (tabs.length > 1) tabs[1].click();
@@ -270,7 +277,6 @@
             const tabs = document.querySelectorAll(".tab-btn");
             if (tabs.length > 2) tabs[2].click();
         }
-        /*[/]*/
     });
 </script>
 </body>

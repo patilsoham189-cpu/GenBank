@@ -7,7 +7,7 @@
 [![MySQL](https://img.shields.io/badge/MySQL-9.0%20%2F%208.0-4479A1?logo=mysql&logoColor=white)](https://www.mysql.com/)
 [![Spring Security](https://img.shields.io/badge/Spring%20Security-6%2B-6DB33F?logo=springsecurity&logoColor=white)](https://spring.io/projects/spring-security)
 [![GenBank Automated CI](https://github.com/patilsoham189-cpu/GenBank/actions/workflows/ci.yml/badge.svg)](https://github.com/patilsoham189-cpu/GenBank/actions/workflows/ci.yml)
-[![Tests](https://img.shields.io/badge/Tests-49%20Passing-25A162?logo=junit5&logoColor=white)](https://junit.org/junit5/)
+[![Tests](https://img.shields.io/badge/Tests-56%20Passing-25A162?logo=junit5&logoColor=white)](https://junit.org/junit5/)
 [![Live Demo](https://img.shields.io/badge/Live_Demo-Render_Cloud-46E3B7?logo=render&logoColor=black)](https://genbank-portal.onrender.com/)
 [![License](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
@@ -106,7 +106,7 @@ GenBank/
 ├── Auth-Service/               # Python FastAPI Microservice
 │   ├── Dockerfile              # Container image for FastAPI OTP service
 │   ├── main.py                 # FastAPI OTP endpoints, async Gmail SMTP pool, rate limiter & TTL
-│   ├── test_main.py            # 8 automated pytest endpoint & security tests
+│   ├── test_main.py            # 9 automated pytest endpoint & security tests
 │   ├── requirements.txt        # Python microservice runtime dependencies
 │   ├── requirements-test.txt   # Pytest & HTTPX automated test dependencies
 │   └── latest_otp.txt          # Local terminal OTP output log (gitignored)
@@ -211,7 +211,7 @@ chmod +x run.sh
 
 ## Running Automated Tests
 
-The project ships with **49 automated tests** (41 Java tests running on an isolated in-memory H2 MySQL-mode database + 8 Python FastAPI `pytest` tests) plus CI automation via GitHub Actions:
+The project ships with **56 automated tests** (47 Java tests running on an isolated in-memory H2 MySQL-mode database + 9 Python FastAPI `pytest` tests) plus CI automation via GitHub Actions:
 
 ### 1. Run the Full Automated Suite
 On Windows (runs both FastAPI `pytest` and Maven `test`):
@@ -220,10 +220,10 @@ On Windows (runs both FastAPI `pytest` and Maven `test`):
 ```
 Or run manually per service:
 ```bash
-# Spring Boot Unit, Security/CSRF, MockMvc HTML & Concurrency Tests (41 tests)
+# Spring Boot Unit, Security/CSRF, MockMvc HTML & Concurrency Tests (47 tests)
 ./mvnw test
 
-# Python FastAPI OTP Microservice Tests (8 tests)
+# Python FastAPI OTP Microservice Tests (9 tests)
 cd Auth-Service
 pip install -r requirements-test.txt
 pytest -v

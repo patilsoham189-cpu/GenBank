@@ -60,8 +60,8 @@ echo Launching default web browser the instant Spring Boot is ready...
 start "" cmd /c "for /l %%i in (1,1,40) do (netstat -ano | findstr ":8080 " >nul && start http://localhost:8080/ && exit || timeout /t 1 /nobreak >nul)"
 
 :: Run Spring Boot with accelerated C1 tier compilation
+:: Secrets such as DB_PASSWORD are inherited via environment variables (never passed on CLI args)
 set JVM_OPTS=-XX:+TieredCompilation -XX:TieredStopAtLevel=1 -Xms256m -Xmx768m
-if defined DB_PASSWORD set JVM_OPTS=%JVM_OPTS% -DDB_PASSWORD="%DB_PASSWORD%" -Dspring.datasource.password="%DB_PASSWORD%"
 
 if exist "target\GenBank-1.0.jar" (
     echo Launching fast-boot optimized binary: target\GenBank-1.0.jar

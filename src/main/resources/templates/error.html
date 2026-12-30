@@ -1,0 +1,22 @@
+<!DOCTYPE html>
+<html xmlns:th="http://www.thymeleaf.org">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>GenBank | Request Error</title>
+    <style>
+        body { font-family: 'Segoe UI', Arial, sans-serif; background: #f4f7fa; color: #333; display: flex; align-items: center; justify-content: center; min-height: 100vh; margin: 0; }
+        .card { background: #fff; padding: 40px; border-radius: 10px; box-shadow: 0 8px 24px rgba(0,0,0,0.08); text-align: center; max-width: 440px; border-top: 4px solid #003366; }
+        h1 { color: #003366; font-size: 22px; margin-bottom: 12px; }
+        p { color: #666; font-size: 14px; line-height: 1.6; margin-bottom: 24px; }
+        a { display: inline-block; padding: 10px 22px; background: #003366; color: #fff; text-decoration: none; border-radius: 6px; font-weight: 600; font-size: 14px; }
+    </style>
+</head>
+<body>
+<div class="card">
+    <h1>Something went wrong</h1>
+    <p>We could not process your request right now. Please return to the portal home page and try again.</p>
+    <a th:href="@{/}">Return to GenBank Portal</a>
+</div>
+</body>
+</html>

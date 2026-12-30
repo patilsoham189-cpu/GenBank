@@ -19,7 +19,7 @@
         .nav-brand { font-size: 20px; font-weight: bold; display: flex; align-items: center; gap: 10px; }
         .nav-brand span { background: var(--saffron); color: var(--navy); padding: 4px 10px; border-radius: 4px; }
         .user-pill { display: flex; align-items: center; gap: 15px; }
-        .logout-link { color: #fff; text-decoration: none; border: 1px solid #fff; padding: 6px 14px; border-radius: 4px; font-size: 13px; font-weight: bold; transition: 0.3s; }
+        .logout-link { color: #fff; background: transparent; border: 1px solid #fff; padding: 6px 14px; border-radius: 4px; font-size: 13px; font-weight: bold; cursor: pointer; transition: 0.3s; }
         .logout-link:hover { background-color: #fff; color: var(--navy); }
 
         /* App Work Station Split Layout */
@@ -71,7 +71,9 @@
     <div class="nav-brand"><span>GB</span> GenBank Retail</div>
     <div class="user-pill">
         <span style="font-size:14px; font-weight: 500;">Welcome, <span th:text="${user.fullName}" style="font-weight:bold; color:var(--saffron);">Customer</span></span>
-        <a th:href="@{/logout}" class="logout-link">Secure Logout</a>
+        <form th:action="@{/logout}" method="post" style="display:inline;">
+            <button type="submit" class="logout-link">Secure Logout</button>
+        </form>
     </div>
 </div>
 
@@ -119,9 +121,10 @@
             <div class="card-header">Instant Money Transfer Platform (IMPS / NEFT)</div>
             <div class="card-body">
                 <form th:action="@{/user/transfer}" method="post" class="ops-grid" style="flex-wrap: wrap;">
+                    <input type="hidden" name="idempotencyKey" th:value="${transferIdempotencyKey}">
                     <input type="text" name="beneficiaryAccount" class="ops-input" required placeholder="Beneficiary account (GB...)" pattern="GB[0-9]+">
                     <input type="text" name="ifscCode" class="ops-input" required placeholder="IFSC Code" value="GBIN0GENBNK" readonly style="background-color: #e9ecef; cursor: not-allowed;">
-                    <input type="number" name="amount" class="ops-input" required min="1.00" step="0.01" placeholder="Amount (₹)">
+                    <input type="number" name="amount" class="ops-input" required min="1.00" max="100000.00" step="0.01" placeholder="Amount (₹)">
                     <button type="submit" class="ops-btn">Initiate Pay</button>
                 </form>
             </div>

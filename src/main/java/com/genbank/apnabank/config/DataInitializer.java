@@ -7,21 +7,32 @@ import com.genbank.apnabank.model.User;
 import com.genbank.apnabank.repository.AdminRepository;
 import com.genbank.apnabank.repository.TransactionRepository;
 import com.genbank.apnabank.repository.UserRepository;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.CommandLineRunner;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Component;
 
 import java.math.BigDecimal;
 import java.util.List;
-import java.util.Optional;
+import java.util.Locale;
 
 @Component
 public class DataInitializer implements CommandLineRunner {
+
+    private static final Logger log = LoggerFactory.getLogger(DataInitializer.class);
 
     private final AdminRepository adminRepository;
     private final UserRepository userRepository;
     private final TransactionRepository transactionRepository;
     private final PasswordEncoder passwordEncoder;
+
+    @Value("${genbank.admin.email:}")
+    private String configuredAdminEmail;
+
+    @Value("${genbank.admin.initial-password:}")
+    private String configuredAdminPassword;
 
     public DataInitializer(AdminRepository adminRepository,
                            UserRepository userRepository,
@@ -35,35 +46,39 @@ public class DataInitializer implements CommandLineRunner {
 
     @Override
     public void run(String... args) {
-        // Enforce strictly ONE master administrator account
+        // Seed initial master admin ONLY from environment configuration (no hardcoded passwords)
         List<Admin> allAdmins = adminRepository.findAll();
         if (allAdmins.isEmpty()) {
-            Admin admin = new Admin();
-            admin.setUsername("admin");
-            admin.setEmail("admin@genbank.com");
-            admin.setPassword(passwordEncoder.encode("Admin@123"));
-            adminRepository.save(admin);
-            System.out.println("[DataInitializer] Initialized single master administrator account.");
-        } else {
-            Admin primary = allAdmins.get(0);
-            primary.setUsername("admin");
-            primary.setEmail("admin@genbank.com");
-            if (primary.getPassword() == null || !primary.getPassword().startsWith("$2")) {
-                primary.setPassword(passwordEncoder.encode("Admin@123"));
+            if (configuredAdminEmail != null && !configuredAdminEmail.isBlank()
+                    && configuredAdminPassword != null && !configuredAdminPassword.isBlank()) {
+                Admin admin = new Admin();
+                admin.setUsername("admin");
+                admin.setEmail(configuredAdminEmail.trim().toLowerCase(Locale.ROOT));
+                admin.setPassword(passwordEncoder.encode(configuredAdminPassword));
+                adminRepository.save(admin);
+                log.info("Initialized single master administrator account from environment configuration.");
+            } else {
+                log.warn("No admin account exists and ADMIN_EMAIL / ADMIN_INITIAL_PASSWORD are not set. Admin login will be unavailable until configured.");
             }
-            adminRepository.save(primary);
-            // Purge any extraneous admin records so there is strictly one admin
+        } else {
+            // Upgrade legacy non-BCrypt admin password hash if present without altering username/email
+            Admin primary = allAdmins.get(0);
+            if (primary.getPassword() != null && !primary.getPassword().startsWith("$2")) {
+                primary.setPassword(passwordEncoder.encode(primary.getPassword()));
+                adminRepository.save(primary);
+            }
+            // Ensure there is strictly one master admin
             for (int i = 1; i < allAdmins.size(); i++) {
                 adminRepository.delete(allAdmins.get(i));
             }
         }
 
-        // Clean up & standardize user records
+        // Standardize existing customer records
         List<User> users = userRepository.findAll();
         for (User user : users) {
             boolean modified = false;
 
-            // Upgrade legacy plain text passwords
+            // Upgrade legacy plain text passwords to BCrypt on startup
             if (user.getPassword() != null && !user.getPassword().startsWith("$2")) {
                 user.setPassword(passwordEncoder.encode(user.getPassword()));
                 modified = true;
@@ -73,6 +88,15 @@ public class DataInitializer implements CommandLineRunner {
             if (user.getIfscCode() == null || "GB0001234".equalsIgnoreCase(user.getIfscCode())) {
                 user.setIfscCode(BankConstants.BANK_IFSC);
                 modified = true;
+            }
+
+            // Normalize email to lowercase
+            if (user.getEmail() != null) {
+                String normalized = user.getEmail().trim().toLowerCase(Locale.ROOT);
+                if (!normalized.equals(user.getEmail())) {
+                    user.setEmail(normalized);
+                    modified = true;
+                }
             }
 
             if (modified) {
@@ -94,7 +118,7 @@ public class DataInitializer implements CommandLineRunner {
                         "Initial Digital Account Activation Reward"
                 );
                 transactionRepository.save(openingTx);
-                System.out.println("[DataInitializer] Reconciled opening ledger entry for account " + user.getAccountNumber());
+                log.info("Reconciled opening ledger entry for account {}", user.getAccountNumber());
             }
         }
     }
